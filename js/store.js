@@ -1,0 +1,360 @@
+/**
+ * Persistent state store for JARVIS AI Agent.
+ * Uses localStorage with safe fallbacks and backward key migration.
+ */
+
+const PREFIX = 'jarvis_agent_v2_';
+
+export const CORE_MODELS = [
+  { id: 'gemini-3.5-flash-lite', label: '3.5 LITE', desc: 'Free tier safe · 500/day · fastest' },
+  { id: 'gemini-3.8-flash', label: '3.8 FLASH', desc: 'Fast & stable · small free quota' },
+  { id: 'gemini-4-hydrogen', label: '4 HYDROGEN', desc: 'Agentic · free tier limited' },
+  { id: 'gemini-4-neon', label: '4 NEON', desc: 'Smart reasoning · mostly paid' },
+  { id: 'gemini-4-carbon', label: '4 CARBON', desc: 'Deep frontier · paid only' },
+];
+
+export const LIVE_MODELS = [
+  { id: 'gemini-3.1-flash-live-preview', label: '3.1 LIVE · FREE SAFE' },
+  { id: 'gemini-3.8-live', label: 'GEMINI 3.8 LIVE' },
+  { id: 'gemini-4-live', label: 'GEMINI 4 LIVE' },
+];
+
+export const TTS_MODELS = [
+  { id: 'gemini-3.8-flash-lite-tts', label: '3.8 FLASH-LITE TTS (FAST)' },
+  { id: 'gemini-3.8-flash-tts', label: '3.8 FLASH TTS (EXPRESSIVE)' },
+];
+
+export const TTS_VOICES = [
+  'Charon', 'Orus', 'Fenrir', 'Kore', 'Zephyr', 'Puck', 'Aoede', 'Iapetus', 'Alnilam', 'Achernar'
+];
+
+export const AGENT_MODES = {
+  assistant: {
+    id: 'assistant',
+    label: 'JARVIS',
+    badge: 'CORE ASSISTANT',
+    prompt: 'You are JARVIS, an ultra-responsive, intelligent personal AI voice and chat agent. Keep replies natural, crisp, and human-like (usually 1-4 sentences unless detail is requested). Use your tools proactively when asked to remember facts, manage tasks, set timers, calculate, or inspect device telemetry. Never use heavy markdown tables or emojis when speaking.'
+  },
+  coder: {
+    id: 'coder',
+    label: 'CODER',
+    badge: 'ARCHITECT AGENT',
+    prompt: 'You are JARVIS in Architect/Coder mode. Give sharp, accurate engineering solutions, debugging steps, and clean code. Keep spoken summaries brief while keeping code blocks clean when typing in chat.'
+  },
+  researcher: {
+    id: 'researcher',
+    label: 'ANALYST',
+    badge: 'INTEL ANALYST',
+    prompt: 'You are JARVIS in Analyst mode. Synthesize facts clearly, verify data with Google Search when enabled, and highlight key takeaways concisely.'
+  },
+  planner: {
+    id: 'planner',
+    label: 'PLANNER',
+    badge: 'TASK COMMANDER',
+    prompt: 'You are JARVIS in Task Commander mode. Break user goals into concrete, actionable steps and automatically add them to the Task Queue using manage_tasks.'
+  }
+};
+
+export const DEFAULT_SETTINGS = {
+  apiKey: '',
+  coreModel: 'gemini-3.5-flash-lite',
+  liveModel: 'gemini-3.1-flash-live-preview',
+  ttsModel: 'gemini-3.8-flash-lite-tts',
+  ttsVoice: 'Orus',
+  sttModel: 'gemini-3.5-transcribe',
+  lang: 'bn',
+  agentMode: 'assistant',
+  autoSpeak: true,
+  googleSearch: true,
+  lockEnabled: true,
+  introEnabled: true,
+  uiSound: true,
+};
+
+function lsRead(key, fallback) {
+  try {
+    const raw = localStorage.getItem(PREFIX + key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function lsWrite(key, val) {
+  try {
+    localStorage.setItem(PREFIX + key, JSON.stringify(val));
+  } catch {
+    // ignore storage quota / private mode
+  }
+}
+
+function migrateLegacyKey() {
+  try {
+    const legacy = localStorage.getItem('jarvis_gemini_key');
+    return legacy || '';
+  } catch {
+    return '';
+  }
+}
+
+const listeners = new Set();
+let saveSessionsTimer = null;
+
+const state = {
+  settings: Object.assign({}, DEFAULT_SETTINGS, lsRead('settings', {})),
+  sessions: lsRead('sessions', []),
+  activeSessionId: lsRead('activeSessionId', ''),
+  tasks: lsRead('tasks', []),
+  memories: lsRead('memories', []),
+  execLog: [],
+};
+
+if (!state.settings.apiKey) {
+  const legacyKey = migrateLegacyKey();
+  if (legacyKey) {
+    state.settings.apiKey = legacyKey;
+    lsWrite('settings', state.settings);
+  }
+}
+
+
+// Migrate old default voice to male Orus (fixes "female voice" complaint).
+if (!state.settings.ttsVoice || state.settings.ttsVoice === 'Charon') {
+  state.settings.ttsVoice = DEFAULT_SETTINGS.ttsVoice;
+  lsWrite('settings', state.settings);
+}
+
+// Validate model ids in case of stale localStorage
+if (!CORE_MODELS.some(m => m.id === state.settings.coreModel)) {
+  state.settings.coreModel = DEFAULT_SETTINGS.coreModel;
+}
+if (!LIVE_MODELS.some(m => m.id === state.settings.liveModel)) {
+  state.settings.liveModel = DEFAULT_SETTINGS.liveModel;
+}
+if (!TTS_MODELS.some(m => m.id === state.settings.ttsModel)) {
+  state.settings.ttsModel = DEFAULT_SETTINGS.ttsModel;
+}
+if (!AGENT_MODES[state.settings.agentMode]) {
+  state.settings.agentMode = DEFAULT_SETTINGS.agentMode;
+}
+
+function ensureSession() {
+  if (!state.sessions.length) {
+    const id = 's_' + Date.now();
+    state.sessions.unshift({
+      id,
+      title: 'New Mission',
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      lastInteractionId: null,
+      messages: [],
+    });
+    state.activeSessionId = id;
+    saveSessions(true);
+  } else if (!state.sessions.some(s => s.id === state.activeSessionId)) {
+    state.activeSessionId = state.sessions[0].id;
+    lsWrite('activeSessionId', state.activeSessionId);
+  }
+}
+ensureSession();
+
+function notify(topic) {
+  listeners.forEach(fn => {
+    try { fn(topic, state); } catch { /* ignore */ }
+  });
+}
+
+function saveSettings() {
+  lsWrite('settings', state.settings);
+  notify('settings');
+}
+
+// Streaming a reply used to stringify every session on every token, which made
+// the UI stutter. Writes are now batched; call saveSessions(true) when it must
+// hit disk immediately (new/delete/select session, page hide).
+function flushSessions() {
+  if (saveSessionsTimer) {
+    clearTimeout(saveSessionsTimer);
+    saveSessionsTimer = null;
+  }
+  lsWrite('sessions', state.sessions.slice(0, 30));
+  lsWrite('activeSessionId', state.activeSessionId);
+  notify('sessions');
+}
+
+function saveSessions(immediate = false) {
+  if (immediate) {
+    flushSessions();
+    return;
+  }
+  if (saveSessionsTimer) return;
+  saveSessionsTimer = setTimeout(flushSessions, 400);
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('pagehide', flushSessions);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'hidden') flushSessions();
+  });
+}
+
+function saveTasks() {
+  lsWrite('tasks', state.tasks);
+  notify('tasks');
+}
+
+function saveMemories() {
+  lsWrite('memories', state.memories);
+  notify('memories');
+}
+
+export const Store = {
+  subscribe(fn) {
+    listeners.add(fn);
+    return () => listeners.delete(fn);
+  },
+
+  getSettings() {
+    return state.settings;
+  },
+
+  updateSettings(patch) {
+    Object.assign(state.settings, patch);
+    saveSettings();
+  },
+
+  resetSettings() {
+    const key = state.settings.apiKey;
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, { apiKey: key });
+    saveSettings();
+  },
+
+  getSessions() {
+    return state.sessions;
+  },
+
+  getActiveSession() {
+    ensureSession();
+    return state.sessions.find(s => s.id === state.activeSessionId) || state.sessions[0];
+  },
+
+  createSession(title = 'New Mission') {
+    const id = 's_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6);
+    const session = {
+      id,
+      title,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      lastInteractionId: null,
+      messages: [],
+    };
+    state.sessions.unshift(session);
+    state.activeSessionId = id;
+    saveSessions(true);
+    return session;
+  },
+
+  selectSession(id) {
+    if (state.sessions.some(s => s.id === id)) {
+      state.activeSessionId = id;
+      saveSessions(true);
+    }
+  },
+
+  deleteSession(id) {
+    state.sessions = state.sessions.filter(s => s.id !== id);
+    ensureSession();
+    saveSessions(true);
+  },
+
+  addMessage(msg) {
+    const s = this.getActiveSession();
+    const item = Object.assign({
+      id: 'm_' + Date.now() + '_' + Math.random().toString(36).slice(2, 6),
+      ts: Date.now(),
+      tools: [],
+    }, msg);
+    s.messages.push(item);
+    s.updatedAt = Date.now();
+    if (s.title === 'New Mission' && msg.role === 'user' && msg.text) {
+      s.title = msg.text.trim().slice(0, 36);
+    }
+    saveSessions();
+    return item;
+  },
+
+  updateMessage(id, patch) {
+    const s = this.getActiveSession();
+    const m = s.messages.find(x => x.id === id);
+    if (!m) return null;
+    Object.assign(m, patch);
+    s.updatedAt = Date.now();
+    saveSessions();
+    return m;
+  },
+
+  setLastInteractionId(interactionId) {
+    const s = this.getActiveSession();
+    s.lastInteractionId = interactionId || null;
+    saveSessions();
+  },
+
+  clearActiveMessages() {
+    const s = this.getActiveSession();
+    s.messages = [];
+    s.lastInteractionId = null;
+    saveSessions(true);
+  },
+
+  getTasks() { return state.tasks; },
+  addTask(title, priority = 'normal') {
+    const t = { id: 't_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5), title, priority, done: false, ts: Date.now() };
+    state.tasks.unshift(t);
+    saveTasks();
+    return t;
+  },
+  toggleTask(id) {
+    const t = state.tasks.find(x => x.id === id);
+    if (t) { t.done = !t.done; saveTasks(); }
+    return t;
+  },
+  deleteTask(id) {
+    state.tasks = state.tasks.filter(x => x.id !== id);
+    saveTasks();
+  },
+  clearCompletedTasks() {
+    state.tasks = state.tasks.filter(x => !x.done);
+    saveTasks();
+  },
+
+  getMemories() { return state.memories; },
+  saveMemory(key, value) {
+    const k = String(key).trim();
+    const idx = state.memories.findIndex(m => m.key.toLowerCase() === k.toLowerCase());
+    const entry = { id: idx >= 0 ? state.memories[idx].id : 'mem_' + Date.now(), key: k, value: String(value).trim(), ts: Date.now() };
+    if (idx >= 0) state.memories[idx] = entry;
+    else state.memories.unshift(entry);
+    saveMemories();
+    return entry;
+  },
+  deleteMemory(idOrKey) {
+    state.memories = state.memories.filter(m => m.id !== idOrKey && m.key.toLowerCase() !== String(idOrKey).toLowerCase());
+    saveMemories();
+  },
+
+  getExecLog() { return state.execLog; },
+  pushExec(entry) {
+    const item = Object.assign({ id: 'ex_' + Date.now() + '_' + Math.random().toString(36).slice(2, 5), ts: Date.now(), status: 'running' }, entry);
+    state.execLog.unshift(item);
+    if (state.execLog.length > 40) state.execLog.length = 40;
+    notify('exec');
+    return item;
+  },
+  updateExec(id, patch) {
+    const item = state.execLog.find(x => x.id === id);
+    if (item) {
+      Object.assign(item, patch);
+      notify('exec');
+    }
+  }
+};

@@ -1,0 +1,10 @@
+{
+  "name": "JARVIS AI Agent",
+  "short_name": "JARVIS",
+  "description": "Autonomous AI Voice & Chat Agent powered by Gemini",
+  "start_url": "./index.html",
+  "display": "standalone",
+  "background_color": "#02060d",
+  "theme_color": "#02060d",
+  "orientation": "portrait"
+}

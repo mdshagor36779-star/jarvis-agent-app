@@ -1,0 +1,1005 @@
+/**
+ * Gemini Core Agent Engine:
+ * - Streaming Interactions API (/v1beta/interactions) with automatic fallback to
+ *   :streamGenerateContent when a key/model rejects Interactions parameters
+ * - Full multi-turn autonomous tool execution loop
+ * - Sentence-chunked streaming Gemini TTS (gemini-3.8-flash-lite-tts / gemini-3.8-flash-tts)
+ * - Gemini STT (gemini-3.5-transcribe with inline audio)
+ */
+
+import { Store, AGENT_MODES } from './store.js';
+import { AudioEngine } from './audio.js';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js';
+
+const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
+const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
+
+const REQUEST_TIMEOUT_MS = 30000;
+const PROBE_TIMEOUT_MS = 12000;
+
+/**
+ * Free-tier safe models, most reliable first. A key can answer 429 on a model
+ * that has a tiny/zero free allocation (e.g. the 4-series and Pro models), so
+ * when that happens we quietly move to the next model in this list instead of
+ * telling the user "quota finished" while other models still work.
+ */
+export const FREE_TIER_MODELS = [
+  'gemini-3.5-flash-lite',
+  'gemini-3.1-flash-lite',
+  'gemini-3.8-flash',
+  'gemini-3.6-flash',
+  'gemini-3-flash-preview',
+  'gemini-flash-latest',
+];
+
+// Paid-tier models can hang for the full 30s on a free key before rotating.
+// Give any non-free model a shorter connect window so chat does not feel frozen.
+function connectTimeoutFor(model) {
+  return FREE_TIER_MODELS.includes(model) ? REQUEST_TIMEOUT_MS : 8000;
+}
+
+let useGenerateContentFallback = false;
+// Some free-tier keys have no quota at all for Google Search grounding
+// ("limit: 0"), and every grounded request fails with 429 even though the same
+// model answers fine without tools. Remember that for the session.
+let searchGroundingBlocked = false;
+
+export function cleanApiKey(raw) {
+  return String(raw || '').replace(/[\s"']+/g, '').trim();
+}
+
+function isAbortLike(err) {
+  // Only a user cancel (or a real abort) should stop the turn. A request
+  // timeout must instead move on to the next model/engine.
+  return err && err.name === 'AbortError';
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const ctrl = new AbortController();
+  const ext = options.signal;
+  let timedOut = false;
+
+  const onExtAbort = () => ctrl.abort();
+  if (ext) {
+    if (ext.aborted) ctrl.abort();
+    else ext.addEventListener('abort', onExtAbort, { once: true });
+  }
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, timeoutMs);
+
+  try {
+    return await fetch(url, Object.assign({}, options, { signal: ctrl.signal }));
+  } catch (err) {
+    if (timedOut) {
+      throw Object.assign(new Error(`Gemini API did not answer within ${Math.round(timeoutMs / 1000)}s.`), {
+        name: 'TimeoutError',
+        status: 0,
+      });
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+    if (ext) ext.removeEventListener('abort', onExtAbort);
+  }
+}
+
+/* ===== MODEL DISCOVERY (what this API key can actually use) ===== */
+let modelCache = { key: '', at: 0, models: null };
+
+export async function listModels(force = false) {
+  const key = cleanApiKey(Store.getSettings().apiKey);
+  if (!key) return [];
+  if (!force && modelCache.key === key && modelCache.models && Date.now() - modelCache.at < 10 * 60 * 1000) {
+    return modelCache.models;
+  }
+  const res = await fetchWithTimeout(`${MODELS_BASE}?pageSize=200`, {
+    headers: { 'x-goog-api-key': key },
+  }, PROBE_TIMEOUT_MS);
+  const json = await res.json();
+  const models = (json.models || [])
+    .map(m => ({
+      id: String(m.name || '').replace(/^models\//, ''),
+      methods: m.supportedGenerationMethods || [],
+      displayName: m.displayName || '',
+    }))
+    .filter(m => m.id);
+  modelCache = { key, at: Date.now(), models };
+  return models;
+}
+
+/** Pick the ordered list of models to try for chat/agent turns. */
+async function coreModelCandidates(preferred) {
+  const list = [];
+  if (preferred) list.push(preferred);
+
+  let available = null;
+  try {
+    available = await listModels();
+  } catch { /* offline or key invalid: try the local list anyway */ }
+
+  const usable = (id) => !available || available.some(m =>
+    m.id === id && (!m.methods.length || m.methods.includes('generateContent'))
+  );
+
+  for (const id of FREE_TIER_MODELS) {
+    if (!list.includes(id) && usable(id)) list.push(id);
+  }
+  // Never add unknown models here: some of them (e.g. gemini-omni-flash) are
+  // listed for the key but have "limit: 0 on Free Tier", so falling back to
+  // them only produced confusing quota errors.
+  return list.length ? list : [preferred || 'gemini-3.5-flash-lite'];
+}
+
+/**
+ * Run the request with the preferred model, then silently fall back through the
+ * free-tier list when a model answers 429 (no quota / limit 0) or 404.
+ */
+async function postInteractionWithFallback(buildBody, candidates, key, hooks = {}) {
+  let lastErr = null;
+  for (let i = 0; i < candidates.length; i++) {
+    const model = candidates[i];
+    const body = buildBody(model);
+    try {
+      const res = await postInteraction(body, key, hooks.signal, connectTimeoutFor(model));
+      return { res, model };
+    } catch (err) {
+      lastErr = err;
+      if (isAbortLike(err)) throw err;
+      const tools = Array.isArray(body.tools) ? body.tools : [];
+      const usedSearch = tools.some(t => /google_search/.test(JSON.stringify(t)));
+      if (err.status === 429 && usedSearch) {
+        // Free keys often have zero quota for Google Search grounding, and the
+        // Interactions endpoint is much slower than classic generateContent.
+        // Going straight there (with search off) answers in ~1s instead of
+        // retrying a 5s interactions call on every message.
+        searchGroundingBlocked = true;
+        useGenerateContentFallback = true;
+        if (hooks.onLog) hooks.onLog('[SYS] Google Search quota unavailable — switching to engine without search', 'warn');
+        throw err;
+      }
+      const retryOtherModel = lastErr.status === 429 || lastErr.status === 404 || lastErr.status === 503 || lastErr.name === 'TimeoutError';
+      if (!retryOtherModel || i === candidates.length - 1) throw err;
+      if (hooks.onLog) {
+        const why = err.name === 'TimeoutError'
+          ? 'no response'
+          : err.status === 429 ? 'quota limit' : `HTTP ${err.status}`;
+        hooks.onLog(`[SYS] ${model} → ${why}; switching to ${candidates[i + 1]}`, 'warn');
+      }
+      if (hooks.onModelSwitch) hooks.onModelSwitch(candidates[i + 1], err);
+    }
+  }
+  throw lastErr;
+}
+
+function buildSystemInstruction() {
+  const s = Store.getSettings();
+  const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
+  const langRule = s.lang === 'en'
+    ? 'Reply in English unless the user writes in another language.'
+    : s.lang === 'auto'
+      ? 'Reply in the same language the user writes or speaks in.'
+      : 'Reply in natural Bangla (Bengali script) by default. If the user writes in English, reply in English.';
+
+  const mems = Store.getMemories();
+  const memBlock = mems.length
+    ? '\nPersistent User Memory:\n' + mems.slice(0, 15).map(m => `- ${m.key}: ${m.value}`).join('\n')
+    : '';
+
+  const openTasks = Store.getTasks().filter(t => !t.done);
+  const taskBlock = openTasks.length
+    ? '\nCurrent Open Tasks:\n' + openTasks.slice(0, 8).map(t => `- [${t.priority}] ${t.title}`).join('\n')
+    : '';
+
+  return `${mode.prompt}\n${langRule}\nCurrent local date and time: ${new Date().toString()}.${memBlock}${taskBlock}`;
+}
+
+export function cleanForSpeech(text) {
+  let out = String(text || '');
+  out = out.replace(/```[\s\S]*?```/g, ' Code snippet is shown in chat. ');
+  out = out.replace(/`([^`]+)`/g, '$1');
+  out = out.replace(/\*\*|__|~~/g, '');
+  out = out.replace(/^#+\s*/gm, '');
+  out = out.replace(/^\s*[-*•]\s+/gm, '');
+  out = out.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  out = out.replace(/\s+/g, ' ').trim();
+  return out;
+}
+
+function extractApiError(errData, status, fallbackText = '') {
+  const obj = Array.isArray(errData) ? (errData[0]?.error || errData[0]) : (errData?.error || errData);
+  const msg = obj?.message || errData?.message || fallbackText || `HTTP ${status}`;
+  const details = Array.isArray(obj?.details) ? obj.details : [];
+  const reason = details.find(d => d && d.reason)?.reason || '';
+  const retryInfo = details.find(d => d && d.retryDelay);
+  let retrySeconds = 0;
+  if (retryInfo?.retryDelay) {
+    const m = String(retryInfo.retryDelay).match(/([\d.]+)s/);
+    if (m) retrySeconds = Math.ceil(parseFloat(m[1]));
+  }
+  if (!retrySeconds) {
+    const m = String(msg).match(/retry in ([\d.]+)\s*s/i);
+    if (m) retrySeconds = Math.ceil(parseFloat(m[1]));
+  }
+  const e = new Error(msg);
+  e.status = status;
+  e.reason = reason;
+  e.retrySeconds = retrySeconds;
+  e.apiStatus = obj?.status || '';
+  return e;
+}
+
+export function friendlyApiError(err) {
+  const status = err?.status || 0;
+  const msg = String(err?.message || err || '');
+  const reason = String(err?.reason || '');
+  if (err?.name === 'AbortError') return 'Request cancelled.';
+  if (err?.name === 'TimeoutError' || (status === 0 && /did not answer/i.test(msg))) {
+    return 'Gemini did not respond in time. Check your internet connection and try again.';
+  }
+  if (reason === 'API_KEY_INVALID' || (status === 400 && /api key not valid/i.test(msg))) {
+    return '[HTTP 400] Invalid API key. Get a new key from aistudio.google.com/apikey and paste it in Settings.';
+  }
+  if (status === 400) return `[HTTP 400] ${msg.slice(0, 160)}`;
+  if (status === 401 || status === 403) return `[HTTP ${status}] API key rejected: ${msg.slice(0, 140)}`;
+  if (status === 404) {
+    return '[HTTP 404] This model is not available for this key. Select 3.5 LITE in Settings → Chat Model.';
+  }
+  if (status === 429) {
+    const wait = err?.retrySeconds ? ` Try again in ${err.retrySeconds}s.` : '';
+    const current = (() => { try { return Store.getSettings().coreModel; } catch { return ''; } })();
+    const onFreeModel = FREE_TIER_MODELS.includes(current);
+    if (/limit:\s*0/.test(msg)) {
+      if (onFreeModel) {
+        return `[HTTP 429] This key has no free quota left today (limit 0).${wait} Try again later or use a new API key.`;
+      }
+      return `[HTTP 429] This model is paid-only on this key (no free quota). Select 3.5 LITE in Settings → Chat Model.${wait}`;
+    }
+    if (onFreeModel) {
+      return `[HTTP 429] Daily free quota reached.${wait} Try again later or use a new API key.`;
+    }
+    return `[HTTP 429] Daily quota reached.${wait} Select 3.5 LITE in Settings → Chat Model for the free tier.`;
+  }
+  if (status >= 500) return `[HTTP ${status}] Gemini server is busy. Please try again in a moment.`;
+  if (/Failed to fetch|NetworkError|network/i.test(msg)) return 'Cannot reach Gemini API. Check your internet connection.';
+  return msg.replace(/[A-Za-z0-9_\-]{24,}/g, '[redacted]').slice(0, 180) || 'Unexpected error.';
+}
+function streamErrorStatus(code, message) {
+  const c = (String(code || '') + ' ' + String(message || '')).toLowerCase();
+  if (/rate_limit|quota|resource_exhausted/.test(c)) return 429;
+  if (/api_key_invalid|invalid_argument|bad_request/.test(c)) return 400;
+  if (/not_found/.test(c)) return 404;
+  if (/permission|unauthenticated/.test(c)) return 403;
+  if (/unavailable|internal|overloaded|high_demand/.test(c)) return 503;
+  return 500;
+}
+
+function readWithIdle(reader, idleMs) {
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(Object.assign(new Error('Gemini stream stalled (no data).'), {
+        name: 'TimeoutError',
+        status: 0,
+      }));
+    }, idleMs);
+    reader.read().then(
+      (v) => { clearTimeout(timer); resolve(v); },
+      (e) => { clearTimeout(timer); reject(e); }
+    );
+  });
+}
+
+async function parseSseStream(response, onEvent) {
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder();
+  let buf = '';
+  let gotChunk = false;
+
+  const emit = async (payload) => {
+    if (!payload || payload === '[DONE]') return;
+    let evt;
+    try { evt = JSON.parse(payload); } catch { return; }
+    // Servers can answer HTTP 200 and still report a failure inside the stream
+    // (e.g. "Rate limit exceeded ... limit: 0 on Free Tier"). That used to be
+    // swallowed, so the turn ended with an empty "(Done)" bubble.
+    if (evt && (evt.event_type === 'error' || (evt.error && !evt.candidates))) {
+      const e = evt.error || {};
+      const msg = e.message || e.status || 'Gemini stream error';
+      throw Object.assign(new Error(msg), {
+        status: streamErrorStatus(e.code || e.status, msg),
+        reason: String(e.code || ''),
+      });
+    }
+    try {
+      await onEvent(evt);
+    } catch {
+      // ignore handler hiccups (partial payloads etc.)
+    }
+  };
+
+  while (true) {
+    let chunk;
+    try {
+      // A paid model on a free key can accept the request and send nothing.
+      // The first chunk gets a tighter deadline than the gaps inside a reply.
+      chunk = await readWithIdle(reader, gotChunk ? 22000 : 10000);
+    } catch (err) {
+      try { reader.cancel(); } catch { /* ignore */ }
+      throw err;
+    }
+    const { done, value } = chunk;
+    if (done) break;
+    gotChunk = true;
+    buf += decoder.decode(value, { stream: true });
+    const lines = buf.split('\n');
+    buf = lines.pop() || '';
+    for (const rawLine of lines) {
+      const line = rawLine.trim();
+      if (!line || !line.startsWith('data:')) continue;
+      await emit(line.slice(5).trim());
+    }
+  }
+  if (buf.trim().startsWith('data:')) {
+    await emit(buf.trim().slice(5).trim());
+  }
+}
+
+async function fetchJsonOrThrow(url, options, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const res = await fetchWithTimeout(url, options, timeoutMs);
+  if (!res.ok) {
+    let parsed = null;
+    let raw = '';
+    try {
+      raw = await res.text();
+      parsed = JSON.parse(raw);
+    } catch { /* ignore */ }
+    throw extractApiError(parsed, res.status, raw.slice(0, 180));
+  }
+  return res;
+}
+
+async function postInteraction(body, apiKey, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const key = cleanApiKey(apiKey);
+  return fetchJsonOrThrow(INTERACTIONS_URL, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key,
+    },
+    body: JSON.stringify(body),
+    signal,
+  }, timeoutMs);
+}
+
+async function postGenerateContent(model, body, apiKey, stream = false, signal, timeoutMs = REQUEST_TIMEOUT_MS) {
+  const key = cleanApiKey(apiKey);
+  const method = stream ? 'streamGenerateContent?alt=sse' : 'generateContent';
+  return fetchJsonOrThrow(`${MODELS_BASE}/${encodeURIComponent(model)}:${method}`, {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': key,
+    },
+    body: JSON.stringify(body),
+    signal,
+  }, timeoutMs);
+}
+
+/* ===== STREAMING GEMINI TTS SCHEDULER ===== */
+class StreamingTtsManager {
+  constructor() {
+    this.epoch = 0;
+    this.queue = [];
+    this.running = false;
+    this.ctrl = null;
+    this.onStateChange = null;
+  }
+
+  stop() {
+    this.epoch++;
+    this.queue = [];
+    if (this.ctrl) {
+      try { this.ctrl.abort(); } catch { /* ignore */ }
+      this.ctrl = null;
+    }
+    AudioEngine.interruptPlayback();
+    this.running = false;
+    if (this.onStateChange) this.onStateChange(false);
+  }
+
+  enqueue(rawText) {
+    const text = cleanForSpeech(rawText);
+    if (!text) return;
+    this.queue.push(text);
+    if (!this.running) {
+      this._drain(this.epoch);
+    }
+  }
+
+  async _drain(myEpoch) {
+    const s = Store.getSettings();
+    const key = cleanApiKey(s.apiKey);
+    if (!key) { this.queue = []; return; }
+    this.running = true;
+    if (this.onStateChange) this.onStateChange(true);
+    AudioEngine.unlock();
+
+    while (this.queue.length && this.epoch === myEpoch) {
+      const sentence = this.queue.shift();
+      try {
+        await this._streamSentence(sentence, s, key, myEpoch);
+      } catch (err) {
+        if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+        this._browserFallbackSpeak(sentence);
+      }
+    }
+
+    if (this.epoch === myEpoch) {
+      this.running = false;
+      if (!AudioEngine.isPlaying() && this.onStateChange) {
+        this.onStateChange(false);
+      }
+    }
+  }
+
+  async _streamSentence(text, settings, key, myEpoch) {
+    this.ctrl = new AbortController();
+    const ttsModel = settings.ttsModel || 'gemini-3.8-flash-lite-tts';
+    const voice = settings.ttsVoice || 'Orus';
+
+    // Try GenerateContent TTS first (single response, reliable). The
+    // Interactions streaming endpoint was slower to first audio.
+    try {
+      const gcRes = await postGenerateContent(ttsModel, {
+        contents: [{ role: 'user', parts: [{ text }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+        }
+      }, key, false, this.ctrl.signal, 20000);
+
+      const gcData = await gcRes.json();
+      const parts = gcData?.candidates?.[0]?.content?.parts || [];
+      let played = false;
+      for (const p of parts) {
+        if (p.inlineData?.data && this.epoch === myEpoch) {
+          played = true;
+          AudioEngine.enqueuePcmBase64(p.inlineData.data, 24000);
+        }
+      }
+      if (played) return;
+    } catch (err) {
+      if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
+      // fall through to interactions TTS
+    }
+
+    // Interactions TTS fallback (streaming)
+    try {
+      const body = {
+        model: ttsModel,
+        input: [{
+          type: 'user_input',
+          content: [{
+            type: 'text',
+            text,
+            annotations: [{
+              type: 'speech_metadata',
+              style: 'natural, crisp, warm, human-like conversational pace',
+            }]
+          }]
+        }],
+        response_format: { type: 'audio' },
+        generation_config: {
+          speech_config: [{ voice }]
+        },
+        stream: true,
+      };
+
+      const res = await postInteraction(body, key, this.ctrl.signal, 20000);
+      let gotAudio = false;
+      await parseSseStream(res, (evt) => {
+        if (this.epoch !== myEpoch) return;
+        if (evt.event_type === 'step.delta' && evt.delta?.type === 'audio' && evt.delta?.data) {
+          gotAudio = true;
+          AudioEngine.enqueuePcmBase64(evt.delta.data, 24000);
+        } else if (evt.event_type === 'interaction.completed' && evt.interaction?.steps && !gotAudio) {
+          for (const st of evt.interaction.steps) {
+            if (st.type === 'model_output' && Array.isArray(st.content)) {
+              for (const c of st.content) {
+                if (c.type === 'audio' && c.data) {
+                  gotAudio = true;
+                  AudioEngine.enqueuePcmBase64(c.data, 24000);
+                }
+              }
+            }
+          }
+        }
+      });
+      if (gotAudio) return;
+    } catch (err) {
+      if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
+    }
+
+    throw new Error('No audio returned by Gemini TTS');
+  }
+
+  _browserFallbackSpeak(text) {
+    try {
+      if (!window.speechSynthesis) {
+        // No browser TTS available; log so the user can see why voice is silent.
+        try { window.__jarvisLastTtsError = 'NO_BROWSER_TTS'; } catch {}
+        return;
+      }
+      const u = new SpeechSynthesisUtterance(text);
+      u.lang = /[\u0980-\u09FF]/.test(text) ? 'bn-BD' : 'en-US';
+      window.speechSynthesis.speak(u);
+    } catch { /* ignore */ }
+  }
+}
+
+export const GeminiTTS = new StreamingTtsManager();
+
+/* ===== GEMINI STT (gemini-3.5-transcribe) ===== */
+export async function transcribeWithGemini(wavBase64, mimeType = 'audio/wav') {
+  const s = Store.getSettings();
+  const key = cleanApiKey(s.apiKey);
+  if (!key) throw new Error('Gemini API key is missing.');
+
+  const exec = Store.pushExec({
+    type: 'stt',
+    title: 'Gemini STT',
+    detail: s.sttModel || 'gemini-3.5-transcribe',
+    status: 'running',
+  });
+  const t0 = performance.now();
+
+  try {
+    const res = await postInteraction({
+      model: s.sttModel || 'gemini-3.5-transcribe',
+      input: [{ type: 'audio', data: wavBase64, mime_type: mimeType }],
+    }, key);
+    const data = await res.json();
+    let out = data.output_text || '';
+    if (!out && Array.isArray(data.steps)) {
+      for (const st of data.steps) {
+        if (st.type === 'model_output' && Array.isArray(st.content)) {
+          for (const c of st.content) if (c.type === 'text' && c.text) out += c.text;
+        }
+      }
+    }
+    const text = out.trim();
+    Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
+    return text;
+  } catch {
+    let lastErr = null;
+    const audioPrompt = 'Transcribe this audio accurately in its original language (Bangla or English). Output ONLY the transcription.';
+    const sttCandidates = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+    for (const model of sttCandidates) {
+      try {
+        const gcRes = await postGenerateContent(model, {
+          contents: [{
+            role: 'user',
+            parts: [
+              { text: audioPrompt },
+              { inlineData: { mimeType, data: wavBase64 } }
+            ]
+          }]
+        }, key, false, undefined, 60000);
+        const data2 = await gcRes.json();
+        const text = (data2?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+        Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
+        return text;
+      } catch (err2) {
+        lastErr = err2;
+        if (![400, 404, 429, 503].includes(err2.status)) break;
+      }
+    }
+    Store.updateExec(exec.id, { status: 'err', ms: Math.round(performance.now() - t0), result: friendlyApiError(lastErr) });
+    throw lastErr;
+  }
+}
+
+/* ===== STREAMING GENERATECONTENT FALLBACK LOOP ===== */
+async function runGenerateContentTurn(userText, hooks, settings, key, speakState) {
+  const session = Store.getActiveSession();
+  const history = (session.messages || [])
+    .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text && m.text !== '…')
+    .slice(-14)
+    .map(m => ({
+      role: m.role === 'user' ? 'user' : 'model',
+      parts: [{ text: m.text }]
+    }));
+
+  // Ensure the last turn is the current user message
+  if (!history.length || history[history.length - 1].role !== 'user' || history[history.length - 1].parts[0].text !== userText) {
+    history.push({ role: 'user', parts: [{ text: userText }] });
+  }
+
+  let includeSearch = !!settings.googleSearch && !searchGroundingBlocked;
+
+  for (let hop = 0; hop < 6; hop++) {
+    const body = {
+      systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
+      contents: history,
+      tools: getGenerateContentTools(includeSearch),
+      generationConfig: { maxOutputTokens: 4096 },
+    };
+
+    let res;
+    let model = Store.getSettings().coreModel;
+    try {
+      res = await postGenerateContent(model, body, key, true, hooks.signal, connectTimeoutFor(model));
+    } catch (err) {
+      if (err.status === 400 && includeSearch) {
+        includeSearch = false;
+        body.tools = getGenerateContentTools(false);
+        res = await postGenerateContent(model, body, key, true, hooks.signal);
+      } else if (err.status === 429 && includeSearch && !searchGroundingBlocked) {
+        searchGroundingBlocked = true;
+        includeSearch = false;
+        body.tools = getGenerateContentTools(false);
+        if (hooks.onLog) hooks.onLog('[SYS] Google Search quota unavailable — running without search', 'warn');
+        res = await postGenerateContent(model, body, key, true, hooks.signal);
+      } else if (err.status === 429 || err.status === 404 || err.status === 503 || err.name === 'TimeoutError') {
+        const list = await coreModelCandidates(model);
+        for (const candidate of list.slice(1)) {
+          try {
+            body.model = candidate;
+            res = await postGenerateContent(candidate, body, key, true, hooks.signal, connectTimeoutFor(candidate));
+            model = candidate;
+            Store.updateSettings({ coreModel: candidate });
+            if (hooks.onLog) hooks.onLog(`[SYS] ${err.status} → MODEL ${candidate.toUpperCase()}`, 'warn');
+            if (hooks.onModelSwitch) hooks.onModelSwitch(candidate);
+            break;
+          } catch { /* try the next model */ }
+        }
+        if (!res) throw err;
+      } else {
+        throw err;
+      }
+    }
+
+    const functionCalls = [];
+    let modelTurnParts = [];
+
+    await parseSseStream(res, (evt) => {
+      const parts = evt?.candidates?.[0]?.content?.parts || [];
+      for (const part of parts) {
+        if (part.text) {
+          speakState.fullText += part.text;
+          if (hooks.onTextDelta) hooks.onTextDelta(speakState.fullText);
+          speakState.flushPending(false);
+        }
+        if (part.functionCall) {
+          functionCalls.push(part.functionCall);
+          modelTurnParts.push(part);
+        }
+      }
+    });
+
+    if (!functionCalls.length) break;
+
+    history.push({ role: 'model', parts: modelTurnParts });
+    const fnRespParts = [];
+    for (const fc of functionCalls) {
+      const toolEntry = { name: fc.name, args: fc.args || {}, status: 'running' };
+      speakState.toolHistory.push(toolEntry);
+      if (hooks.onToolsUpdate) hooks.onToolsUpdate([...speakState.toolHistory]);
+
+      const toolResult = await executeTool(fc.name, fc.args || {}, {
+        onLog: hooks.onLog,
+        onTimerDone: hooks.onTimerDone,
+      });
+      toolEntry.status = toolResult?.error ? 'err' : 'ok';
+      toolEntry.result = toolResult;
+      if (hooks.onToolsUpdate) hooks.onToolsUpdate([...speakState.toolHistory]);
+
+      fnRespParts.push({
+        functionResponse: { name: fc.name, response: { result: toolResult } }
+      });
+    }
+    history.push({ role: 'user', parts: fnRespParts });
+  }
+}
+
+/**
+ * Run the classic engine and, if the selected model stalls (paid model on a
+ * free key) or answers 429/503, retry on a known free-tier model instead of
+ * leaving the chat at "AGENT THINKING…" forever.
+ */
+async function runGenerateContentWithRetry(userText, hooks, s, key, speakState) {
+  const resetPartial = () => {
+    speakState.fullText = '';
+    speakState.spokenCursor = 0;
+    if (hooks.onTextDelta) hooks.onTextDelta('');
+  };
+  try {
+    await runGenerateContentTurn(userText, hooks, s, key, speakState);
+  } catch (err) {
+    const retriable = err?.name === 'TimeoutError' || err?.status === 429 || err?.status === 503;
+    if (!retriable) throw err;
+    const current = Store.getSettings().coreModel;
+    const next = FREE_TIER_MODELS.find(id => id !== current) || 'gemini-3.5-flash-lite';
+    if (next === current) throw err;
+    resetPartial();
+    if (hooks.onLog) hooks.onLog(`[SYS] ${current.toUpperCase()} unavailable → trying ${next.toUpperCase()}`, 'warn');
+    Store.updateSettings({ coreModel: next });
+    if (hooks.onModelSwitch) hooks.onModelSwitch(next);
+    await runGenerateContentTurn(userText, hooks, Store.getSettings(), key, speakState);
+  }
+}
+
+/* ===== CORE AGENT ENGINE (STREAMING + AUTONOMOUS TOOL LOOP) ===== */
+export async function runAgentTurn(userText, hooks = {}) {
+  const s = Store.getSettings();
+  const key = cleanApiKey(s.apiKey);
+  if (!key) throw Object.assign(new Error('No Gemini API key configured.'), { status: 401 });
+
+  const session = Store.getActiveSession();
+  let previousId = session.lastInteractionId || null;
+  let currentInput = userText;
+  let includeSearch = !!s.googleSearch && !searchGroundingBlocked;
+
+  const speakState = {
+    fullText: '',
+    spokenCursor: 0,
+    toolHistory: [],
+    flushPending(flush) {
+      if (!s.autoSpeak) return;
+      const unsent = this.fullText.slice(this.spokenCursor);
+      if (!unsent.trim()) return;
+      if (flush) {
+        GeminiTTS.enqueue(unsent);
+        this.spokenCursor = this.fullText.length;
+        return;
+      }
+      const match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
+      if (match && match[1].trim().length >= 16) {
+        GeminiTTS.enqueue(match[1]);
+        this.spokenCursor += match[0].length;
+      }
+    }
+  };
+
+  if (useGenerateContentFallback) {
+    await runGenerateContentWithRetry(userText, hooks, s, key, speakState);
+    speakState.flushPending(true);
+    return { text: speakState.fullText.trim() || '(Done)', tools: speakState.toolHistory };
+  }
+
+  const candidates = await coreModelCandidates(s.coreModel);
+  let useGenConfig = true;
+
+  for (let hop = 0; hop < 6; hop++) {
+    const makeBody = (model) => {
+      const body = {
+        model,
+        input: currentInput,
+        system_instruction: buildSystemInstruction(),
+        tools: getInteractionsTools(includeSearch),
+        stream: true,
+      };
+      if (useGenConfig) {
+        body.generation_config = {
+          thinking_level: /flash-lite/.test(model) ? 'minimal' : 'low',
+          max_output_tokens: 4096,
+        };
+      }
+      if (previousId) body.previous_interaction_id = previousId;
+      return body;
+    };
+
+    const request = async () => {
+      const out = await postInteractionWithFallback(makeBody, candidates, key, {
+        signal: hooks.signal,
+        onLog: hooks.onLog,
+        onModelSwitch: (next) => {
+          // A new model cannot continue an interaction started by another one.
+          previousId = null;
+          Store.setLastInteractionId(null);
+          if (hooks.onModelSwitch) hooks.onModelSwitch(next);
+        },
+      });
+      if (out.model !== Store.getSettings().coreModel) {
+        Store.updateSettings({ coreModel: out.model });
+        if (hooks.onLog) hooks.onLog(`[SYS] MODEL → ${out.model.toUpperCase()}`, 'warn');
+      }
+      return out;
+    };
+
+    let res = null;
+    let err = null;
+    try {
+      res = (await request()).res;
+    } catch (e) {
+      err = e;
+    }
+
+    if (!res && err && err.status === 400 && previousId) {
+      previousId = null;
+      Store.setLastInteractionId(null);
+      try { res = (await request()).res; } catch (e2) { err = e2; }
+    }
+    if (!res && err && err.status === 400 && includeSearch) {
+      includeSearch = false;
+      try { res = (await request()).res; } catch (e3) { err = e3; }
+    }
+    if (!res && err && err.status === 400 && useGenConfig) {
+      useGenConfig = false;
+      try { res = (await request()).res; } catch (e4) { err = e4; }
+    }
+    if (!res) {
+      if (err && ([400, 404, 429, 503].includes(err.status) || err.name === 'TimeoutError') && err.reason !== 'API_KEY_INVALID') {
+        if (hooks.onLog) hooks.onLog(`[SYS] FALLBACK → generateContent (${err.status || err.name})`, 'warn');
+        useGenerateContentFallback = true;
+        await runGenerateContentWithRetry(userText, hooks, s, key, speakState);
+        speakState.flushPending(true);
+        return { text: speakState.fullText.trim() || '(Done)', tools: speakState.toolHistory };
+      }
+      throw err;
+    }
+
+    let completedInteraction = null;
+    let thoughtExecId = null;
+
+    try {
+    await parseSseStream(res, (evt) => {
+      if (evt.event_type === 'interaction.created' && evt.interaction?.id) {
+        previousId = evt.interaction.id;
+      } else if (evt.event_type === 'step.start' && evt.step) {
+        if (evt.step.type === 'thought' && !thoughtExecId) {
+          const ex = Store.pushExec({ type: 'thought', title: 'Reasoning', detail: s.coreModel, status: 'running' });
+          thoughtExecId = ex.id;
+        } else if (evt.step.type === 'google_search_call') {
+          Store.pushExec({ type: 'search', title: 'Google Search', detail: 'Grounding query…', status: 'ok' });
+          if (hooks.onLog) hooks.onLog('[CMD] GOOGLE SEARCH GROUNDING', 'dim');
+        }
+      } else if (evt.event_type === 'step.delta' && evt.delta) {
+        if (evt.delta.type === 'text' && evt.delta.text) {
+          speakState.fullText += evt.delta.text;
+          if (hooks.onTextDelta) hooks.onTextDelta(speakState.fullText);
+          speakState.flushPending(false);
+        } else if (evt.delta.type === 'thought_summary' && evt.delta.text && thoughtExecId) {
+          Store.updateExec(thoughtExecId, { result: evt.delta.text.slice(0, 120) });
+        }
+      } else if (evt.event_type === 'step.stop' && thoughtExecId) {
+        Store.updateExec(thoughtExecId, { status: 'ok' });
+        thoughtExecId = null;
+      } else if (evt.event_type === 'interaction.completed' && evt.interaction) {
+        completedInteraction = evt.interaction;
+        if (evt.interaction.id) previousId = evt.interaction.id;
+      }
+    });
+    } catch (streamErr) {
+      if (thoughtExecId) Store.updateExec(thoughtExecId, { status: 'err' });
+      thoughtExecId = null;
+      if (!isAbortLike(streamErr) && [400, 404, 429, 503].includes(streamErr.status)) {
+        if (hooks.onLog) hooks.onLog(`[SYS] STREAM ${streamErr.status} → generateContent fallback`, 'warn');
+        // A stream can fail after some deltas arrived. Drop that partial text so
+        // the fallback answer does not get glued onto it ("... [pause] ..." + full text).
+        speakState.fullText = '';
+        speakState.spokenCursor = 0;
+        if (hooks.onTextDelta) hooks.onTextDelta('');
+        useGenerateContentFallback = true;
+        await runGenerateContentWithRetry(userText, hooks, s, key, speakState);
+        speakState.flushPending(true);
+        return { text: speakState.fullText.trim() || '(Done)', tools: speakState.toolHistory };
+      }
+      throw streamErr;
+    }
+
+    if (thoughtExecId) Store.updateExec(thoughtExecId, { status: 'ok' });
+
+    const steps = completedInteraction?.steps || [];
+    const fnCalls = steps.filter(st => st.type === 'function_call');
+
+    if (!speakState.fullText && steps.length) {
+      let fallbackOut = '';
+      for (const st of steps) {
+        if (st.type === 'model_output' && Array.isArray(st.content)) {
+          for (const c of st.content) if (c.type === 'text' && c.text) fallbackOut += c.text;
+        }
+      }
+      if (fallbackOut) {
+        speakState.fullText = fallbackOut;
+        if (hooks.onTextDelta) hooks.onTextDelta(speakState.fullText);
+      }
+    }
+
+    if (!fnCalls.length) break;
+
+    const resultsInput = [];
+    for (const fc of fnCalls) {
+      const toolEntry = { name: fc.name, args: fc.arguments || {}, status: 'running' };
+      speakState.toolHistory.push(toolEntry);
+      if (hooks.onToolsUpdate) hooks.onToolsUpdate([...speakState.toolHistory]);
+
+      const toolResult = await executeTool(fc.name, fc.arguments || {}, {
+        onLog: hooks.onLog,
+        onTimerDone: hooks.onTimerDone,
+      });
+      toolEntry.status = toolResult?.error ? 'err' : 'ok';
+      toolEntry.result = toolResult;
+      if (hooks.onToolsUpdate) hooks.onToolsUpdate([...speakState.toolHistory]);
+
+      resultsInput.push({
+        type: 'function_result',
+        name: fc.name,
+        call_id: fc.id,
+        result: [{ type: 'text', text: JSON.stringify(toolResult) }],
+      });
+    }
+    currentInput = resultsInput;
+  }
+
+  if (previousId) Store.setLastInteractionId(previousId);
+  speakState.flushPending(true);
+
+  return {
+    text: speakState.fullText.trim() || '(Done)',
+    tools: speakState.toolHistory,
+  };
+}
+
+export async function testGeminiConnection() {
+  const s = Store.getSettings();
+  const key = cleanApiKey(s.apiKey);
+  if (!key) throw new Error('Paste your API key first.');
+
+  let models = [];
+  try {
+    models = await listModels(true);
+  } catch (err) {
+    if (err.reason === 'API_KEY_INVALID' || /api key not valid/i.test(String(err.message))) throw err;
+  }
+  const ids = new Set(models.map(m => m.id));
+  const canGenerate = models.filter(m => !m.methods.length || m.methods.includes('generateContent'));
+
+  const preferred = [];
+  const push = (id) => { if (id && !preferred.includes(id)) preferred.push(id); };
+  push(s.coreModel);
+  FREE_TIER_MODELS.forEach(id => { if (!ids.size || ids.has(id)) push(id); });
+  canGenerate.filter(m => /flash/.test(m.id)).forEach(m => push(m.id));
+
+  let firstErr = null;
+
+  // 1) Classic generateContent first: it is the fast path (about half a
+  // second) and the same endpoint chat uses after a 429.
+  for (const model of preferred.slice(0, 2)) {
+    try {
+      const gcRes = await postGenerateContent(model, {
+        contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
+        generationConfig: { maxOutputTokens: 8 },
+      }, key, false, undefined, PROBE_TIMEOUT_MS);
+      await gcRes.json();
+      useGenerateContentFallback = true;
+      if (model !== s.coreModel) Store.updateSettings({ coreModel: model });
+      return { ok: true, model, engine: 'generateContent', models: models.map(m => m.id) };
+    } catch (err) {
+      if (!firstErr) firstErr = err;
+      if (err.reason === 'API_KEY_INVALID' || /api key not valid/i.test(String(err.message))) throw err;
+    }
+  }
+
+  // 2) Interactions endpoint as the backup.
+  for (const model of preferred.slice(0, 3)) {
+    try {
+      const res = await postInteraction({
+        model,
+        input: 'Reply with OK.',
+        generation_config: { max_output_tokens: 8, thinking_level: 'minimal' },
+      }, key, undefined, PROBE_TIMEOUT_MS);
+      await res.json();
+      useGenerateContentFallback = false;
+      if (model !== s.coreModel) Store.updateSettings({ coreModel: model });
+      return { ok: true, model, engine: 'interactions', models: models.map(m => m.id) };
+    } catch (err) {
+      if (!firstErr) firstErr = err;
+      if (err.reason === 'API_KEY_INVALID' || /api key not valid/i.test(String(err.message))) throw err;
+      if (![400, 404, 429, 503].includes(err.status)) break;
+    }
+  }
+
+  throw firstErr || new Error('No available Gemini model answered for this key.');
+}

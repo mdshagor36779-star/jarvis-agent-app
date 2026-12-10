@@ -1,0 +1,438 @@
+/**
+ * Gemini Live API WebSocket voice agent.
+ * - Resolves a live model that this API key actually exposes
+ * - Reports every setup/socket error to the UI (never fails silently)
+ * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
+ */
+
+import { Store, AGENT_MODES } from './store.js';
+import { AudioEngine } from './audio.js';
+import { getLiveTools, executeTool } from './tools.js';
+import { cleanApiKey, listModels } from './gemini-engine.js';
+
+const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
+const SETUP_TIMEOUT_MS = 18000;
+
+// Some live models reject optional setup fields. If a setup message with
+// them is refused, retry the same model with a minimal setup.
+const SETUP_FIELD_RE = /unknown name|unrecognized|not a valid|invalid .*field|field .*invalid|thinkingConfig|inputAudioTranscription|outputAudioTranscription|realtimeInputConfig|languageCode/i;
+
+const LIVE_PREFERENCE = [
+  'gemini-3.1-flash-live-preview',
+  'gemini-3.8-live',
+  'gemini-4-live',
+];
+
+// Builds the Live setup message. `attempt.reduced` drops the optional
+// language/thinking/VAD/transcription fields (used as a fallback when the
+// model rejects them).
+function buildLiveSetup(model, attempt) {
+  const s = Store.getSettings();
+  const code = liveLanguageCode();
+  const setup = {
+    setup: {
+      model: `models/${model}`,
+      generationConfig: {
+        responseModalities: ['AUDIO'],
+      },
+      systemInstruction: {
+        parts: [{ text: buildLiveInstruction() }]
+      },
+      tools: getLiveTools(!!s.googleSearch && !liveSearchBlocked && attempt.useSearch !== false),
+    }
+  };
+  if (!attempt.reduced) {
+    const speechConfig = {
+      voiceConfig: {
+        prebuiltVoiceConfig: { voiceName: s.ttsVoice || 'Orus' }
+      }
+    };
+    // Pin the spoken language so the voice stops drifting between
+    // Bangla and English mid-sentence.
+    if (code) speechConfig.languageCode = code;
+
+    setup.setup.generationConfig.speechConfig = speechConfig;
+    // Thinking adds seconds before the first word; keep it minimal.
+    setup.setup.generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    setup.setup.inputAudioTranscription = code ? { languageCodes: [code] } : {};
+    setup.setup.outputAudioTranscription = code ? { languageCodes: [code] } : {};
+    setup.setup.realtimeInputConfig = {
+      automaticActivityDetection: {
+        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
+        // Wait a little longer before ending the turn so a short
+        // pause in the middle of a Bangla sentence is not cut off.
+        endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
+        prefixPaddingMs: 80,
+        silenceDurationMs: 400,
+      }
+    };
+  }
+  return setup;
+}
+
+// A free-tier key can expose the live model but have zero quota for Google
+// Search grounding, which makes the setup message fail with 1011/quota. Drop
+// search for the session instead of killing the call.
+let liveSearchBlocked = false;
+
+function liveLanguageCode() {
+  const lang = Store.getSettings().lang;
+  if (lang === 'bn') return 'bn-IN';
+  if (lang === 'en') return 'en-US';
+  return '';
+}
+
+function buildLiveInstruction() {
+  const s = Store.getSettings();
+  const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
+  const langRule = s.lang === 'en'
+    ? 'LANGUAGE RULE: Speak only clear English. Never answer in Bangla.'
+    : s.lang === 'auto'
+      ? 'LANGUAGE RULE: Match the language of the user\'s last sentence, and never mix two languages inside one sentence.'
+      : 'LANGUAGE RULE: Speak only clear, natural Bangla (bn-IN). Never switch to English or mix English words into a Bangla sentence unless the user explicitly asks you to speak English. Reply to English words in Bangla too.';
+
+  const mems = Store.getMemories();
+  const memBlock = mems.length
+    ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
+    : '';
+
+  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Answer in ONE short sentence first; add detail only if asked. Never read lists or markdown aloud. ${langRule}\nCurrent local time: ${new Date().toString()}.${memBlock}`;
+}
+
+async function resolveLiveModel(preferred) {
+  const list = await listModels().catch(() => []);
+  const liveIds = list
+    .filter(m => (m.methods || []).includes('bidiGenerateContent'))
+    .map(m => m.id);
+  if (!liveIds.length) return preferred || LIVE_PREFERENCE[0];
+  if (liveIds.includes(preferred)) return preferred;
+  for (const id of LIVE_PREFERENCE) {
+    if (liveIds.includes(id)) return id;
+  }
+  return liveIds.find(id => /live/.test(id) && !/translate/.test(id)) || preferred || LIVE_PREFERENCE[0];
+}
+
+function isModelProblem(err) {
+  const m = String(err?.message || err || '');
+  return /not found|not supported|does not exist|unsupported|permission|invalid model|model/i.test(m)
+    && !/api key/i.test(m);
+}
+
+export class GeminiLiveSession {
+  constructor(callbacks = {}) {
+    this.cb = callbacks;
+    this.ws = null;
+    this.ready = false;
+    this.closed = false;
+    this.micActive = false;
+    this.model = '';
+    this.activeState = 'idle';
+    this.muteTurnAudio = false;
+    this._turnActive = false;
+    this._idleUnsub = null;
+    this._lastOutputAt = 0;
+  }
+
+  _setState(st) {
+    this.activeState = st;
+    if (this.cb.onState) this.cb.onState(st);
+  }
+
+  _fail(message) {
+    if (this.cb.onError) this.cb.onError(message);
+  }
+
+  async _openSocket(url, attempt = {}) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const finish = (fn, value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(watchdog);
+        fn(value);
+      };
+      // 4-series models can hang on a free key; fail them over quickly.
+      const setupMs = /^gemini-4/.test(this.model) ? 9000 : SETUP_TIMEOUT_MS;
+      const watchdog = setTimeout(() => {
+        finish(reject, new Error('Gemini Live setup timed out. Model or network unreachable.'));
+      }, setupMs);
+
+      this.ws.onopen = () => {
+        this.ws.send(JSON.stringify(buildLiveSetup(this.model, attempt)));
+      };
+
+      this.ws.onerror = () => {
+        finish(reject, new Error('Could not connect to Gemini Live. Check your internet connection and API key.'));
+      };
+
+      this.ws.onclose = (ev) => {
+        const reason = ev.reason || (ev.code === 1006
+          ? 'Connection closed abnormally (API key, model access or network)'
+          : `Connection closed (${ev.code})`);
+        // While a fallback model is being tried the socket closing is expected:
+        // report it only when a working session drops.
+        if (!this.closed && this.ready) {
+          this.closed = true;
+          this.ready = false;
+          this._fail(reason);
+        }
+        finish(reject, new Error(reason));
+      };
+
+      this.ws.onmessage = async (ev) => {
+        let msg;
+        try {
+          const raw = typeof ev.data === 'string' ? ev.data : await ev.data.text();
+          msg = JSON.parse(raw);
+        } catch {
+          return;
+        }
+
+        if (msg.error) {
+          const text = msg.error.message || msg.error.status || 'Gemini Live server error';
+          if (!settled) finish(reject, new Error(text));
+          else this._fail('Gemini Live: ' + text);
+          return;
+        }
+
+        if (msg.setupComplete) {
+          this.ready = true;
+          finish(resolve);
+          this._setState('listening');
+          return;
+        }
+
+        try {
+          await this._handleMessage(msg);
+        } catch (err) {
+          if (this.cb.onLog) this.cb.onLog('Live message error: ' + err.message, 'err');
+        }
+      };
+    });
+  }
+
+  async start() {
+    const s = Store.getSettings();
+    const apiKey = cleanApiKey(s.apiKey);
+    if (!apiKey) throw new Error('No Gemini API key. Open Settings and add your key.');
+
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      throw new Error('Microphone is not available in this browser context. Open the app over HTTPS.');
+    }
+
+    AudioEngine.unlock();
+    this.closed = false;
+    this.ready = false;
+    this.micActive = false;
+    this._setState('connecting');
+
+    // Try the resolved live model first, then the known-good fallbacks. A key
+    // that lacks one live model used to leave the call stuck at "connecting".
+    const resolved = await resolveLiveModel(s.liveModel);
+    const candidates = [resolved, ...LIVE_PREFERENCE.filter(id => id !== resolved)].slice(0, 3);
+    const wantSearch = !!s.googleSearch && !liveSearchBlocked;
+    const attempts = [];
+    for (const model of candidates) {
+      attempts.push({ model, useSearch: wantSearch, reduced: false });
+      // Same model, search off: keys with no grounding quota still get voice.
+      if (wantSearch) attempts.push({ model, useSearch: false, reduced: false });
+    }
+    let lastErr = null;
+    let connected = false;
+
+    // Index-based loop: when a model rejects the optional setup fields we
+    // set attempt.reduced = true on that same attempt so it is retried
+    // immediately with a minimal setup.
+    let attemptIdx = 0;
+    while (attemptIdx < attempts.length) {
+      const attempt = attempts[attemptIdx];
+      const model = attempt.model;
+      this.model = model;
+      this.closed = false;
+      this.ready = false;
+      const url = `${WS_ENDPOINT}?key=${encodeURIComponent(apiKey)}`;
+      this.ws = new WebSocket(url);
+      try {
+        await this._openSocket(url, attempt);
+        connected = true;
+        break;
+      } catch (err) {
+        lastErr = err;
+        if (this.ws) {
+          try { this.ws.close(1000, 'Retrying'); } catch { /* ignore */ }
+          this.ws = null;
+        }
+        const quotaErr = /quota|rate limit|exceeded|limit/i.test(String(err?.message || err));
+        if (attempt.useSearch && quotaErr) {
+          liveSearchBlocked = true;
+          if (this.cb.onLog) this.cb.onLog('[SYS] Google Search quota unavailable — starting live without search', 'warn');
+          attemptIdx++;
+          continue;
+        }
+        // A quota error on a paid-only live model must not end the call:
+        // move on to the next (free-safe) live model.
+        if (quotaErr) {
+          attemptIdx++;
+          continue;
+        }
+        // The model rejected one of the optional setup fields: retry the
+        // same model with a minimal setup (no thinking/language/VAD config).
+        if (SETUP_FIELD_RE.test(String(err?.message || '')) && !attempt.reduced) {
+          attempt.reduced = true;
+          continue;
+        }
+        if (!isModelProblem(err)) break;
+        if (this.cb.onLog) this.cb.onLog(`[SYS] ${model} unavailable → next live model`, 'warn');
+        attemptIdx++;
+      }
+      attemptIdx++;
+    }
+
+    if (!connected) {
+      await this.stop();
+      throw lastErr || new Error('Gemini Live connect failed.');
+    }
+
+    if (this.model !== s.liveModel) {
+      Store.updateSettings({ liveModel: this.model });
+      if (this.cb.onLog) this.cb.onLog(`[SYS] LIVE MODEL → ${this.model.toUpperCase()}`, 'ok');
+    }
+
+    // Mic starts only after the model accepted the setup message, so a model
+    // error no longer leaves the call stuck with the microphone off.
+    if (!this._idleUnsub) {
+      this._idleUnsub = AudioEngine.onPlaybackIdle(() => {
+        this._lastOutputAt = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+      });
+    }
+
+    try {
+      await AudioEngine.startMicStream((b64) => {
+        if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+        // Half-duplex: while the phone speaker is playing, the mic would pick
+        // up JARVIS itself and the server cut/replied to its own voice
+        // (garbled Bangla+English). Keep the mic open only in the gaps.
+        const nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        if (AudioEngine.isPlaying() || nowMs - this._lastOutputAt < 260) return;
+        this.ws.send(JSON.stringify({
+          realtimeInput: {
+            audio: {
+              data: b64,
+              mimeType: 'audio/pcm;rate=16000'
+            }
+          }
+        }));
+      });
+      this.micActive = true;
+      if (this.cb.onMicActive) this.cb.onMicActive(true);
+    } catch (err) {
+      await this.stop();
+      throw err;
+    }
+  }
+
+  async _handleMessage(msg) {
+    const sc = msg.serverContent;
+    if (sc) {
+      if (sc.interrupted) {
+        // Keep the rest of the interrupted turn muted: a local tap on the
+        // stop control must actually stop the speech, not resume it when
+        // the turn's remaining chunks arrive.
+        if (this._turnActive) this.muteTurnAudio = true;
+        AudioEngine.interruptPlayback();
+        this._setState('listening');
+        if (this.cb.onInterrupted) this.cb.onInterrupted();
+      }
+
+      if (sc.interimInputTranscription?.text) {
+        if (this.cb.onUserInterim) this.cb.onUserInterim(sc.interimInputTranscription.text);
+      }
+      if (sc.inputTranscription?.text) {
+        if (this.cb.onUserTranscript) this.cb.onUserTranscript(sc.inputTranscription.text);
+      }
+      if (sc.outputTranscription?.text) {
+        if (this.cb.onAiTranscript) this.cb.onAiTranscript(sc.outputTranscription.text);
+      }
+
+      if (sc.modelTurn?.parts) {
+        this._turnActive = true;
+        for (const part of sc.modelTurn.parts) {
+          if (part.inlineData?.data) {
+            if (this.muteTurnAudio) continue;
+            this._setState('speaking');
+            AudioEngine.enqueuePcmBase64(part.inlineData.data, 24000);
+          } else if (part.text && this.cb.onAiText) {
+            this.cb.onAiText(part.text);
+          }
+        }
+      }
+
+      if (sc.turnComplete) {
+        this.muteTurnAudio = false;
+        this._turnActive = false;
+        if (this.cb.onTurnComplete) this.cb.onTurnComplete();
+        if (!AudioEngine.isPlaying()) this._setState('listening');
+      }
+    }
+
+    if (msg.toolCall?.functionCalls) {
+      const responses = [];
+      for (const fc of msg.toolCall.functionCalls) {
+        if (this.cb.onToolEvent) this.cb.onToolEvent({ phase: 'start', name: fc.name, args: fc.args || {} });
+        const result = await executeTool(fc.name, fc.args || {}, {
+          onLog: this.cb.onLog,
+          onTimerDone: this.cb.onTimerDone,
+        });
+        if (this.cb.onToolEvent) this.cb.onToolEvent({ phase: 'done', name: fc.name, result });
+        responses.push({
+          id: fc.id,
+          name: fc.name,
+          response: { result }
+        });
+      }
+      if (this.ws && this.ws.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({
+          toolResponse: { functionResponses: responses }
+        }));
+      }
+    }
+  }
+
+  sendText(text) {
+    if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    this.ws.send(JSON.stringify({
+      clientContent: {
+        turns: [{ role: 'user', parts: [{ text }] }],
+        turnComplete: true,
+      }
+    }));
+    return true;
+  }
+
+  interrupt() {
+    // Stop the current reply locally and swallow any audio still on its way,
+    // so the voice does not restart a moment later. If no turn has started
+    // yet (e.g. the model is still thinking), do not mute the first turn.
+    if (this._turnActive) this.muteTurnAudio = true;
+    AudioEngine.interruptPlayback();
+    this._setState('listening');
+  }
+
+  async stop() {
+    this.closed = true;
+    this.ready = false;
+    this.micActive = false;
+    this.muteTurnAudio = false;
+    if (this._idleUnsub) {
+      try { this._idleUnsub(); } catch { /* ignore */ }
+      this._idleUnsub = null;
+    }
+    AudioEngine.interruptPlayback();
+    await AudioEngine.stopMicStream();
+    if (this.ws) {
+      try { this.ws.close(1000, 'Session ended'); } catch { /* ignore */ }
+      this.ws = null;
+    }
+    this._setState('idle');
+  }
+}

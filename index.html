@@ -1,0 +1,405 @@
+<!DOCTYPE html>
+<html lang="en" class="lock intro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+  <meta name="theme-color" content="#02060d">
+  <title>JARVIS · AI Agent</title>
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap">
+  <link rel="stylesheet" href="./css/tokens.css">
+  <link rel="stylesheet" href="./css/hud.css">
+  <link rel="stylesheet" href="./css/agent.css">
+</head>
+<body>
+  <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
+
+  <!-- ===== 1. BOOT INTRO OVERLAY ===== -->
+  <div id="introHost">
+    <div id="boot" class="overlay-screen" role="status" aria-label="Jarvis booting">
+      <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+      <div class="top-label">SECURE ACCESS</div>
+      <div class="mid">
+        <svg class="rx" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+          <defs>
+            <radialGradient id="cg">
+              <stop offset="0" stop-color="#d6f6ff"/>
+              <stop offset=".4" stop-color="#19c8ff" stop-opacity=".85"/>
+              <stop offset="1" stop-color="#19c8ff" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="bsw" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#19c8ff" stop-opacity="0"/>
+              <stop offset="1" stop-color="#19c8ff" stop-opacity=".5"/>
+            </linearGradient>
+          </defs>
+          <g class="spin"><circle cx="120" cy="120" r="115" stroke="#0e5f86" stroke-width="1.2" stroke-dasharray="2 5"/></g>
+          <g class="spin s2"><circle cx="120" cy="120" r="101" stroke="#19c8ff" stroke-width="2.5" stroke-dasharray="70 40 20 40"/></g>
+          <g class="spin s3"><circle cx="120" cy="120" r="86" stroke="#0a7fb0" stroke-width="7" stroke-dasharray="1.2 5.8"/></g>
+          <circle cx="120" cy="120" r="68" stroke="#19c8ff" stroke-width="1.5"/>
+          <path class="spin s4" d="M120 120L120 52A68 68 0 0 1 179 86Z" fill="url(#bsw)"/>
+          <circle cx="120" cy="120" r="45" stroke="#0e5f86" stroke-width="1"/>
+          <circle class="core" cx="120" cy="120" r="33" fill="url(#cg)"/>
+          <circle cx="120" cy="120" r="8" fill="#d6f6ff"/>
+        </svg>
+        <h1>JARVIS</h1>
+        <div class="sub">AUTONOMOUS AI AGENT</div>
+      </div>
+      <div class="bot">
+        <div class="boot-lines">
+          <div><span>GEMINI CORE</span><em>READY</em></div>
+          <div><span>LIVE VOICE LINK</span><em>STANDBY</em></div>
+          <div><span>STT / TTS ENGINE</span><em>ARMED</em></div>
+          <div><span>TOOL SANDBOX</span><em>NOMINAL</em></div>
+          <div><span>WELCOME BACK, SIR</span></div>
+        </div>
+        <div class="pg"><i></i></div>
+        <button type="button" id="skipIntroBtn" class="skip-btn">SKIP</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 2. CLOCK PASSCODE LOCK OVERLAY ===== -->
+  <div id="lockHost" hidden>
+    <div id="lock" class="overlay-screen" role="dialog" aria-label="Enter passcode">
+      <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+      <div class="top">
+        <span>AUTHENTICATION REQUIRED</span>
+        <div class="orn" aria-hidden="true"><i></i><b id="lockClk"></b><i></i></div>
+      </div>
+      <div class="mid">
+        <svg class="rx" viewBox="0 0 240 240" fill="none" aria-hidden="true">
+          <defs>
+            <radialGradient id="lcg">
+              <stop offset="0" stop-color="#d6f6ff"/>
+              <stop offset=".4" stop-color="#19c8ff" stop-opacity=".8"/>
+              <stop offset="1" stop-color="#19c8ff" stop-opacity="0"/>
+            </radialGradient>
+          </defs>
+          <g class="spin"><circle cx="120" cy="120" r="115" stroke="#0e5f86" stroke-width="1.4" stroke-dasharray="2 5"/></g>
+          <g class="spin s2"><circle cx="120" cy="120" r="101" stroke="#19c8ff" stroke-width="3" stroke-dasharray="70 40 20 40"/></g>
+          <g class="spin s3"><circle cx="120" cy="120" r="86" stroke="#0a7fb0" stroke-width="7" stroke-dasharray="1.2 5.8"/></g>
+          <circle cx="120" cy="120" r="68" stroke="#19c8ff" stroke-width="2"/>
+          <circle class="core" cx="120" cy="120" r="56" fill="url(#lcg)"/>
+          <g stroke="#d6f6ff" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" fill="none">
+            <rect x="96" y="118" width="48" height="36" rx="7" fill="#03121e"/>
+            <path class="shackle" d="M106 118v-11a14 14 0 0 1 28 0v11"/>
+          </g>
+          <circle cx="120" cy="136" r="4" fill="#19c8ff"/>
+        </svg>
+        <h1 id="lockTtl">ENTER PASSCODE</h1>
+        <div class="sub" id="lockSub">USE CURRENT TIME AS CODE</div>
+        <div class="dots" id="lockDots"><i></i><i></i><i></i><i></i></div>
+        <div class="msg" id="lockMsg" role="status" aria-live="polite"></div>
+      </div>
+      <div class="pad" id="lockPad">
+        <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+        <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+        <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+        <button data-k="ok" class="fn" aria-label="Confirm">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12.5l4.5 4.5L19 7.5"/></svg>
+        </button>
+        <button data-k="0">0</button>
+        <button data-k="del" class="fn" aria-label="Delete">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 5H9l-6 7 6 7h12z"/><path d="M13 9l4 6M17 9l-4 6"/></svg>
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ===== 3. MAIN HUD DASHBOARD ===== -->
+  <main class="app">
+    <header class="hud-header">
+      <div class="hud-left">
+        <button type="button" class="icon-btn" id="btnOpenChat" aria-label="Open Chat">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>
+          </svg>
+        </button>
+        <button type="button" class="icon-btn" id="btnOpenDrawerHud" aria-label="Sessions, Tasks & Memory">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
+            <path d="M4 7h16M4 12h16M4 17h10"/>
+          </svg>
+        </button>
+      </div>
+      <div class="hud-title">
+        <h1>JARVIS</h1>
+        <div class="sub">AI VOICE &amp; AGENT OS</div>
+      </div>
+      <div class="hud-right">
+        <button type="button" class="icon-btn" id="btnOpenSettings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+          </svg>
+        </button>
+      </div>
+    </header>
+
+    <section class="row1">
+      <div class="box sys">
+        <div><div class="l"><span>CPU</span><span id="cpuv">--%</span></div><div class="bar"><i id="cpub" style="width:0"></i></div></div>
+        <div><div class="l"><span>GPU</span><span id="gpuv">--%</span></div><div class="bar"><i id="gpub" style="width:0"></i></div></div>
+      </div>
+      <div class="box st-card">
+        <div class="h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M10 4a2 2 0 0 1 4 0v9a4 4 0 1 1-4 0z"/></svg>TEMP</div>
+        <div class="v" id="tv">--°C</div>
+        <div class="trk"><i id="tf"></i><b id="tk"></b></div>
+      </div>
+      <div class="box st-card">
+        <div class="h"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></svg>TIME</div>
+        <div class="v"><span id="hm">09:41</span><small id="ss">:00</small></div>
+        <div class="trk"><i id="sf"></i><b id="sk"></b></div>
+      </div>
+    </section>
+
+    <section class="row2">
+      <div class="box radar">
+        <svg viewBox="0 0 200 200" role="img" aria-label="Telemetry radar">
+          <defs>
+            <radialGradient id="rg" cx="50%" cy="50%" r="50%">
+              <stop offset="0" stop-color="#19c8ff" stop-opacity=".18"/>
+              <stop offset="1" stop-color="#19c8ff" stop-opacity="0"/>
+            </radialGradient>
+            <linearGradient id="sw" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0" stop-color="#19c8ff" stop-opacity="0"/>
+              <stop offset="1" stop-color="#19c8ff" stop-opacity=".55"/>
+            </linearGradient>
+          </defs>
+          <circle cx="100" cy="100" r="92" fill="url(#rg)" stroke="#0e5f86" stroke-width="1.5"/>
+          <circle cx="100" cy="100" r="69" fill="none" stroke="#0e5f86" stroke-width="1"/>
+          <circle cx="100" cy="100" r="46" fill="none" stroke="#0e5f86" stroke-width="1"/>
+          <circle cx="100" cy="100" r="23" fill="none" stroke="#0e5f86" stroke-width="1"/>
+          <path d="M100 8V192M8 100H192" stroke="#0e5f86" stroke-width="1"/>
+          <path d="M35 35L165 165M165 35L35 165" stroke="#08435f" stroke-width=".7"/>
+          <path class="sweep" d="M100 100L100 8A92 92 0 0 1 165 35Z" fill="url(#sw)"/>
+          <circle cx="132" cy="68" r="4" fill="#19c8ff"/><circle cx="132" cy="68" r="9" fill="none" stroke="#19c8ff" stroke-width="1" opacity=".6"/>
+          <circle cx="70" cy="128" r="3" fill="#19c8ff" opacity=".8"/>
+          <circle cx="150" cy="120" r="2.5" fill="#19c8ff" opacity=".6"/>
+          <circle cx="100" cy="100" r="5" fill="#d6f6ff"/><circle cx="100" cy="100" r="10" fill="none" stroke="#19c8ff" stroke-width="1.5"/>
+          <text x="100" y="17" text-anchor="middle" font-size="9" fill="#19c8ff" font-family="Share Tech Mono,monospace">N</text>
+          <text x="100" y="188" text-anchor="middle" font-size="8" fill="#19c8ff" font-family="Share Tech Mono,monospace">AGENT CORE ACTIVE</text>
+        </svg>
+      </div>
+      <div class="box stats">
+        <div class="it">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M9 21h6"/></svg></div>
+          <div><b>VOICE</b><span id="hudVoiceStat">Standby</span></div>
+        </div>
+        <div class="it">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M2 9a15 15 0 0 1 20 0M5 12.5a10 10 0 0 1 14 0M8.5 16a5 5 0 0 1 7 0"/><circle cx="12" cy="19" r="1" fill="currentColor"/></svg></div>
+          <div><b>NETWORK</b><span id="netStat">Checking</span></div>
+        </div>
+        <div class="it">
+          <div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><rect x="7" y="4" width="10" height="17" rx="2"/><path d="M10 2h4"/><rect x="9" y="11" width="6" height="8" fill="currentColor" stroke="none"/></svg></div>
+          <div><b>BATTERY</b><span id="batStat">--%</span></div>
+        </div>
+      </div>
+    </section>
+
+    <div class="agent-strip" id="hudModes" aria-label="Agent Mode Switcher"></div>
+
+    <section class="box term" id="hudTerm" aria-live="polite">
+      <div class="tline">JARVIS OS INITIALIZED</div>
+      <div class="tline">TOOLS &amp; MEMORY SANDBOX READY</div>
+      <div class="term-cur-row"><span class="cur"></span></div>
+    </section>
+
+    <section class="in-bar">
+      <input id="hudCmd" type="text" placeholder="Type command or question…" autocomplete="off">
+      <button type="button" class="box send-btn" id="hudSendBtn">
+        <svg width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"><path d="M3 3l18 9-18 9 4-9z"/></svg>
+        SEND
+      </button>
+    </section>
+
+    <nav class="dock">
+      <button type="button" class="box dock-btn" id="btnScreenShareDock" title="Screen Share (coming soon)">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>
+        </svg>
+        Screen Share
+      </button>
+      <button type="button" class="mic-dock" id="btnMicDock" aria-label="Start Live Voice Agent">
+        <span class="circle">
+          <svg viewBox="0 0 24 24" fill="currentColor" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
+            <rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8" fill="none"/>
+          </svg>
+        </span>
+        MIC
+      </button>
+      <button type="button" class="box dock-btn" id="btnDrawerDock">
+        <span class="dock-badge" id="tasksBadge" hidden>0</span>
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>
+        </svg>
+        Tasks &amp; Mem
+      </button>
+    </nav>
+  </main>
+
+  <!-- ===== 4. CHAT & AUTONOMOUS AGENT VIEW ===== -->
+  <section id="chatView" class="screen-pane" aria-hidden="true" aria-label="Agent Chat">
+    <div class="pane-inner">
+      <header class="pane-hdr">
+        <button type="button" class="icon-btn" id="btnChatBack" aria-label="Back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <div class="pane-ttl">
+          <h2>JARVIS</h2>
+          <div class="st-line" id="chatStatusLine"><span class="st-dot"></span><span id="chatStatusTxt">OFFLINE</span></div>
+        </div>
+        <button type="button" class="pill-btn" id="btnStopVoice" hidden>STOP VOICE</button>
+        <button type="button" class="icon-btn" id="btnChatDrawer" aria-label="Sessions and Tasks">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
+        </button>
+        <button type="button" class="icon-btn" id="btnChatSettings" aria-label="Settings">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="12" cy="12" r="3"/>
+            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
+          </svg>
+        </button>
+      </header>
+
+      <div class="chat-subbar">
+        <div class="chat-modes" id="chatModes"></div>
+        <button type="button" class="tts-chip on" id="btnAutoSpeak">VOICE ON</button>
+      </div>
+
+      <div class="exec-drawer" id="execDrawer">
+        <button type="button" class="exec-toggle" id="execToggle">
+          <span>EXECUTION LOG · <strong id="execCount">0</strong> EVENTS</span>
+          <span>▾</span>
+        </button>
+        <div class="exec-list" id="execList" hidden></div>
+      </div>
+
+      <div class="banner" id="chatBanner">
+        <span id="chatBannerTxt"></span>
+        <button type="button" class="pill-btn primary bact" id="btnBannerSettings">SETTINGS</button>
+      </div>
+
+      <div class="chat-main">
+        <div class="msg-list" id="msgList" role="log" aria-live="polite"></div>
+        <div class="empty-state" id="chatEmpty">
+          <svg viewBox="0 0 120 120" fill="none" aria-hidden="true">
+            <g class="spin" style="transform-origin:60px 60px"><circle cx="60" cy="60" r="54" stroke="#19c8ff" stroke-width="2" stroke-dasharray="34 20 10 20"/></g>
+            <circle cx="60" cy="60" r="40" stroke="#0e5f86" stroke-width="1.2" stroke-dasharray="2 5"/>
+            <circle cx="60" cy="60" r="22" stroke="#0a7fb0" stroke-width="1.2"/>
+            <circle cx="60" cy="60" r="10" fill="#19c8ff" opacity=".85"/>
+          </svg>
+          <h3>JARVIS CORE READY</h3>
+          <p>Type a message, tap the Mic for Gemini STT voice input, or launch Live Voice for human-speed conversation.</p>
+          <div class="quick-prompts" id="quickPrompts">
+            <button type="button" data-prompt="What is my device status and what time is it?">Device Status &amp; Time</button>
+            <button type="button" data-prompt="Plan 3 tasks to learn building an Android APK and save them">Plan Tasks</button>
+            <button type="button" data-prompt="Tell me a short fun fact in Bangla">Speak in Bangla</button>
+          </div>
+        </div>
+      </div>
+
+      <div class="composer">
+        <div class="crow">
+          <button type="button" class="cbtn" id="btnChatLive" aria-label="Start Live Voice Call" title="Live Voice Call">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v18M8 7v10M16 7v10M4 10v4M20 10v4"/></svg>
+          </button>
+          <textarea id="chatInput" rows="1" maxlength="3000" placeholder="Message JARVIS…" autocomplete="off"></textarea>
+          <button type="button" class="cbtn send" id="btnChatSend" aria-label="Send" disabled>
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 16-3-7z"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 5. REAL-TIME LIVE VOICE AGENT VIEW ===== -->
+  <section id="voiceView" class="screen-pane" aria-hidden="true" aria-label="Live Voice Agent">
+    <div class="pane-inner">
+      <header class="pane-hdr">
+        <button type="button" class="icon-btn" id="btnVoiceBack" aria-label="Minimize">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <div class="pane-ttl">
+          <h2>LIVE VOICE</h2>
+          <div class="st-line on"><span class="st-dot"></span><span id="voiceModelBadge">GEMINI-4-LIVE</span></div>
+        </div>
+        <button type="button" class="pill-btn" id="btnVoiceToChat">CHAT</button>
+      </header>
+
+      <div class="voice-body">
+        <div class="orb-wrap" id="voiceOrb">
+          <div class="orb-glow"></div>
+          <svg viewBox="0 0 240 240" fill="none" aria-hidden="true">
+            <defs>
+              <radialGradient id="vg">
+                <stop offset="0" stop-color="#d6f6ff"/>
+                <stop offset=".45" stop-color="#19c8ff" stop-opacity=".85"/>
+                <stop offset="1" stop-color="#19c8ff" stop-opacity="0"/>
+              </radialGradient>
+            </defs>
+            <g class="spin"><circle cx="120" cy="120" r="112" stroke="#0e5f86" stroke-width="1.5" stroke-dasharray="3 6"/></g>
+            <g class="spin s2"><circle cx="120" cy="120" r="96" stroke="#19c8ff" stroke-width="3" stroke-dasharray="64 36 24 36"/></g>
+            <g class="spin s3"><circle cx="120" cy="120" r="78" stroke="#0a7fb0" stroke-width="6" stroke-dasharray="1.5 6"/></g>
+            <circle cx="120" cy="120" r="60" stroke="#19c8ff" stroke-width="1.8"/>
+            <circle class="core" cx="120" cy="120" r="42" fill="url(#vg)"/>
+            <circle cx="120" cy="120" r="11" fill="#d6f6ff"/>
+          </svg>
+        </div>
+
+        <div class="voice-state-lbl" id="voiceStateLbl">CONNECTING…</div>
+
+        <div class="voice-alert" id="voiceAlert" hidden></div>
+
+        <div class="captions-box" id="voiceCaptions" aria-live="polite"></div>
+
+        <div class="voice-controls">
+          <button type="button" class="vctl" id="btnGrantMic" aria-label="Request Microphone Permission" title="Grant Microphone Permission">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 14v8"></path></svg>
+          </button>
+          <button type="button" class="vctl" id="btnMuteMic" aria-label="Mute Microphone" title="Mute Mic">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
+          </button>
+          <button type="button" class="vctl end" id="btnEndCall" aria-label="End Live Voice Call" title="End Call">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+          </button>
+          <button type="button" class="vctl" id="btnInterruptAi" aria-label="Interrupt Speaking" title="Interrupt">
+            <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 6. WORKSPACE DRAWER (SESSIONS / TASKS / MEMORY) ===== -->
+  <aside id="drawerView" class="screen-pane left" aria-hidden="true" aria-label="Workspace">
+    <div class="pane-inner">
+      <header class="pane-hdr">
+        <div class="pane-ttl"><h2>WORKSPACE</h2></div>
+        <button type="button" class="icon-btn" id="btnDrawerClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <div class="tab-bar" id="drawerTabs">
+        <button type="button" data-tab="sessions" class="active">SESSIONS</button>
+        <button type="button" data-tab="tasks">TASKS</button>
+        <button type="button" data-tab="memory">MEMORY</button>
+      </div>
+      <div class="drawer-body" id="drawerBody"></div>
+    </div>
+  </aside>
+
+  <!-- ===== 7. SETTINGS VIEW ===== -->
+  <aside id="setView" class="screen-pane" aria-hidden="true" aria-label="Settings">
+    <div class="pane-inner">
+      <header class="pane-hdr">
+        <button type="button" class="icon-btn" id="btnSetBack" aria-label="Back">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>
+        </button>
+        <div class="pane-ttl"><h2>SETTINGS</h2></div>
+      </header>
+      <div class="set-body" id="settingsBody"></div>
+    </div>
+  </aside>
+
+  <script type="module" src="./js/app.js"></script>
+</body>
+</html>

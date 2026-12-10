@@ -1,0 +1,130 @@
+:root {
+  color-scheme: dark;
+  --bg: #02060d;
+  --bg2: #031321;
+  --cy: #19c8ff;
+  --cy2: #0a7fb0;
+  --line: #0e5f86;
+  --panel: #04101c;
+  --panel-hi: #051a28;
+  --txt: #8fe6ff;
+  --hi: #d6f6ff;
+  --dim: #2a6f8c;
+  --muted: #4d8fab;
+  --red: #ff2a2a;
+  --ok: #5dffb0;
+  --warn: #ffb020;
+  --sat: env(safe-area-inset-top, 0px);
+  --sab: env(safe-area-inset-bottom, 0px);
+  --sal: env(safe-area-inset-left, 0px);
+  --sar: env(safe-area-inset-right, 0px);
+  --app-h: calc(var(--vh, 1vh) * 100);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  background: var(--bg);
+  color: var(--txt);
+  font-family: 'Share Tech Mono', ui-monospace, Menlo, monospace;
+  -webkit-text-size-adjust: 100%;
+  touch-action: manipulation;
+  min-height: 100%;
+}
+
+html.lock {
+  overflow: hidden;
+}
+
+button, input, textarea, select {
+  font: inherit;
+  color: inherit;
+}
+
+:focus-visible {
+  outline: 2px solid var(--cy);
+  outline-offset: 2px;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+.box {
+  border: 1.5px solid var(--line);
+  background: rgba(4, 16, 28, .86);
+  border-radius: calc(14px * var(--s, 1));
+}
+
+.icon-btn {
+  flex: none;
+  width: calc(40px * var(--s, 1));
+  height: calc(40px * var(--s, 1));
+  border: 1.5px solid var(--line);
+  background: var(--panel-hi);
+  border-radius: calc(10px * var(--s, 1));
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--cy);
+  cursor: pointer;
+  transition: background .15s, border-color .15s, box-shadow .15s;
+}
+
+.icon-btn:active {
+  background: #0a3a52;
+  border-color: var(--cy);
+}
+
+.icon-btn svg {
+  width: calc(20px * var(--s, 1));
+  height: calc(20px * var(--s, 1));
+}
+
+.pill-btn {
+  border: 1.5px solid var(--line);
+  background: var(--panel-hi);
+  color: var(--txt);
+  border-radius: calc(9px * var(--s, 1));
+  padding: calc(7px * var(--s, 1)) calc(12px * var(--s, 1));
+  font-size: calc(12px * var(--s, 1));
+  letter-spacing: 1.5px;
+  cursor: pointer;
+  transition: background .15s, border-color .15s, color .15s;
+}
+
+.pill-btn.primary {
+  border-color: var(--cy);
+  background: #06324a;
+  color: var(--cy);
+}
+
+.pill-btn:active {
+  background: #0a4a6c;
+}
+
+.pill-btn:disabled {
+  opacity: .4;
+  cursor: default;
+}
+
+.rain-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  z-index: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * {
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
