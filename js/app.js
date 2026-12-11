@@ -219,6 +219,7 @@ async function submitChatText(rawText) {
   // Simple voice/mic commands work from chat too (not saved as chat messages).
   const low = text.toLowerCase();
   if (low === 'mute' || low === 'mute ai' || low === 'stop voice' || low === 'voice off') {
+    micKeepListening = false;
     AudioEngine.setMicMuted(true);
     GeminiTTS.stop();
     AudioEngine.interruptPlayback();
@@ -234,7 +235,11 @@ async function submitChatText(rawText) {
   }
   if (low === 'mic on') { await toggleHomeMic(); return; }
   if (low === 'mic off') {
-    if (AudioEngine.isMicActive()) { await AudioEngine.stopMicStream(); $('btnMicDock')?.classList.remove('live'); if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off'; }
+    micKeepListening = false;
+    stopDictationWatch(); isRecordingClip = false;
+    if (AudioEngine.isMicActive()) { await AudioEngine.stopMicStream(); }
+    $('btnMicDock')?.classList.remove('live');
+    if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
     toast('Mic off.'); HUD.log('[CMD] MIC OFF', 'warn'); return;
   }
   if (low === 'voice on') {
@@ -959,14 +964,18 @@ function renderSettings() {
 }
 
 
+let micKeepListening = false;
+
 async function toggleHomeMic() {
-  // Toggle mic on home screen without opening Live Voice UI.
-  // Tap once to start listening; auto-stops on silence and sends to JARVIS.
-  if (isRecordingClip && wavRecorder) {
-    await finishHomeDictation();
-    return;
-  }
-  if (AudioEngine.isMicActive() && !isRecordingClip) {
+  // Toggle continuous listening on home screen (no Live Voice UI).
+  if (micKeepListening || isRecordingClip || AudioEngine.isMicActive()) {
+    micKeepListening = false;
+    stopDictationWatch();
+    isRecordingClip = false;
+    if (wavRecorder) {
+      try { await wavRecorder.stop(); } catch {}
+      wavRecorder = null;
+    }
     await AudioEngine.stopMicStream();
     $('btnMicDock')?.classList.remove('live');
     if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
@@ -981,8 +990,29 @@ async function toggleHomeMic() {
       speakImmediate('No Gemini API key set. Open Settings and paste your key.');
       return;
     }
+    micKeepListening = true;
+    await startHomeListeningCycle();
+  } catch (err) {
+    micKeepListening = false;
+    isRecordingClip = false;
+    wavRecorder = null;
+    $('btnMicDock')?.classList.remove('live');
+    const msg = friendlyLiveError(err?.message || String(err));
+    showNote(msg, true);
+    toast(msg, 7000);
+    if (msg) speakImmediate(msg);
+    HUD.log('[ERR MIC] ' + msg, 'err');
+  }
+}
+
+async function startHomeListeningCycle() {
+  if (!micKeepListening) return;
+  if (isChatBusy) {
+    setTimeout(() => { if (micKeepListening) startHomeListeningCycle(); }, 400);
+    return;
+  }
+  try {
     AudioEngine.unlock();
-    GeminiTTS.stop();
     await AudioEngine.prepareMic();
     wavRecorder = await AudioEngine.startWavRecorder();
     isRecordingClip = true;
@@ -1000,8 +1030,8 @@ async function toggleHomeMic() {
       if (amp > 0.05) { loudAt = Date.now(); heard = true; }
       const silentFor = Date.now() - loudAt;
       const total = Date.now() - dictationStartedAt;
-      // Faster stop: 0.9s silence after speech, 6s max wait if nothing heard.
-      if ((heard && silentFor > 900 && total > 700) || (!heard && total > 6000) || total > 20000) {
+      // Faster stop: 0.7s silence after speech.
+      if ((heard && silentFor > 700 && total > 600) || (!heard && total > 8000) || total > 20000) {
         finishHomeDictation();
       }
     }, 120);
@@ -1009,7 +1039,8 @@ async function toggleHomeMic() {
     isRecordingClip = false;
     wavRecorder = null;
     $('btnMicDock')?.classList.remove('live');
-    const msg = friendlyLiveError(err?.message || err?.message || String(err));
+    micKeepListening = false;
+    const msg = friendlyLiveError(err?.message || String(err));
     showNote(msg, true);
     toast(msg, 7000);
     if (msg) speakImmediate(msg);
@@ -1019,19 +1050,22 @@ async function toggleHomeMic() {
 
 async function finishHomeDictation() {
   stopDictationWatch();
+  if (!isRecordingClip) return;
   isRecordingClip = false;
-  $('btnMicDock')?.classList.remove('live');
   if (!wavRecorder) return;
   if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Processing…';
   HUD.log('[RUN] STT ENGINE PROCESSING', 'dim');
   try {
     const clip = await wavRecorder.stop();
     wavRecorder = null;
-    if (clip.durationSec < 0.3) {
-      if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
-      const tooShort = 'Too little speech was detected. Tap and speak again.';
-      toast(tooShort);
-      speakImmediate(tooShort);
+    if (clip.durationSec < 0.35) {
+      // No real speech - keep listening if mic is still on.
+      if (micKeepListening) {
+        if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Listening…';
+        setTimeout(() => { if (micKeepListening) startHomeListeningCycle(); }, 300);
+      } else {
+        if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
+      }
       return;
     }
     const transcript = await transcribeWithGemini(clip.base64, clip.mimeType);
@@ -1039,21 +1073,29 @@ async function finishHomeDictation() {
       if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Heard';
       await submitChatText(transcript.trim());
     } else {
-      if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
-      const nothingHeard = "I couldn't hear anything. Move closer to the mic and try again.";
-      toast(nothingHeard);
-      speakImmediate(nothingHeard);
       HUD.log('[STT] EMPTY TRANSCRIPT', 'warn');
     }
   } catch (err) {
     wavRecorder = null;
-    if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
     const msg = friendlyApiError(err);
-    setChatStatus('error', msg);
     showNote(msg, true);
-    toast(msg, 6000);
-    if (msg) speakImmediate(msg);
+    toast(msg, 5000);
     HUD.log('[ERR STT] ' + msg, 'err');
+  } finally {
+    // Keep listening continuously until user turns mic off.
+    // Wait for TTS playback to finish to avoid echo.
+    if (micKeepListening) {
+      const waitAndListen = () => {
+        if (!micKeepListening) { $('btnMicDock')?.classList.remove('live'); if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off'; return; }
+        if (isChatBusy || AudioEngine.isPlaying()) { setTimeout(waitAndListen, 300); return; }
+        if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Listening…';
+        startHomeListeningCycle();
+      };
+      setTimeout(waitAndListen, 500);
+    } else {
+      $('btnMicDock')?.classList.remove('live');
+      if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
+    }
   }
 }
 /* ===== WIRE ALL EVENTS ===== */
@@ -1126,6 +1168,7 @@ function init() {
     const low = t.toLowerCase();
     if (!t) return false;
     if (low === 'mute' || low === 'mic mute' || low === 'mute mic' || low === 'mute ai') {
+      micKeepListening = false;
       AudioEngine.setMicMuted(true);
       GeminiTTS.stop();
       AudioEngine.interruptPlayback();
@@ -1140,12 +1183,15 @@ function init() {
       return true;
     }
     if (low === 'mic on') {
-      // Turn mic on without opening Live Voice UI.
       toggleHomeMic();
       return true;
     }
     if (low === 'mic off') {
-      if (AudioEngine.isMicActive()) { AudioEngine.stopMicStream(); $('btnMicDock')?.classList.remove('live'); if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off'; }
+      micKeepListening = false;
+      stopDictationWatch(); isRecordingClip = false;
+      if (AudioEngine.isMicActive()) { AudioEngine.stopMicStream(); }
+      $('btnMicDock')?.classList.remove('live');
+      if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
       HUD.log('[CMD] MIC OFF', 'warn');
       toast('Mic off.');
       return true;

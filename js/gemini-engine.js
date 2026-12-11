@@ -543,19 +543,19 @@ class StreamingTtsManager {
 
   _pickBrowserVoice(lang) {
     try {
-      const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+      const synth = window.speechSynthesis;
+      if (!synth) return null;
+      let voices = synth.getVoices() || [];
       if (!voices.length) return null;
       const wantBangla = /^bn/i.test(lang);
       const langPrefix = wantBangla ? 'bn' : 'en';
       const pool = voices.filter(v => (v.lang || '').toLowerCase().startsWith(langPrefix));
       const anyPool = pool.length ? pool : voices;
-      // Prefer a male-sounding voice name when possible.
-      const maleHints = /male|daniel|alex|fred|jorge|tom|david|mark|james|rishi|google uk english male|microsoft david|microsoft mark/i;
-      const femaleHints = /female|samantha|karen|victoria|zira|susan|hazel|google uk english female|microsoft zira/i;
-      const male = anyPool.find(v => maleHints.test(v.name) && !femaleHints.test(v.name));
+      const maleHints = /male|daniel|alex|fred|jorge|tom|david|mark|james|rishi|google uk english male|microsoft david|microsoft mark|hemant|prabhat/i;
+      const femaleHints = /female|samantha|karen|victoria|zira|susan|hazel|google uk english female|microsoft zira|kalpana|swara/i;
+      const male = anyPool.find(v => maleHints.test((v.name || '') + ' ' + (v.voiceURI || '')) && !femaleHints.test((v.name || '')));
       if (male) return male;
-      // Avoid obvious female names if we can.
-      const notFemale = anyPool.find(v => !femaleHints.test(v.name));
+      const notFemale = anyPool.find(v => !femaleHints.test((v.name || '') + ' ' + (v.voiceURI || '')));
       return notFemale || anyPool[0] || null;
     } catch { return null; }
   }
@@ -564,6 +564,12 @@ class StreamingTtsManager {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
       throw new Error('NO_BROWSER_TTS');
     }
+    // Some browsers load voices async.
+    try {
+      if (window.speechSynthesis.getVoices().length === 0) {
+        window.speechSynthesis.getVoices();
+      }
+    } catch {}
     return new Promise((resolve) => {
       try {
         const u = new SpeechSynthesisUtterance(text);
@@ -571,15 +577,14 @@ class StreamingTtsManager {
         u.lang = isBn ? 'bn-IN' : 'en-US';
         const v = this._pickBrowserVoice(u.lang);
         if (v) u.voice = v;
-        u.rate = 1.0;
-        u.pitch = 0.95;
+        u.rate = 1.02;
+        u.pitch = 0.82; // deeper, more Jarvis-like
         u.volume = 1;
         let done = false;
         const finish = () => { if (done) return; done = true; resolve(); };
         u.onend = finish;
         u.onerror = finish;
-        // Safety timeout so we never hang.
-        setTimeout(finish, Math.max(4000, text.length * 120));
+        setTimeout(finish, Math.max(4000, text.length * 130));
         window.speechSynthesis.speak(u);
       } catch {
         resolve();
