@@ -966,43 +966,100 @@ function renderSettings() {
 
 let micKeepListening = false;
 
-async function toggleHomeMic() {
-  // Toggle continuous listening on home screen (no Live Voice UI).
-  if (micKeepListening || isRecordingClip || AudioEngine.isMicActive()) {
-    micKeepListening = false;
-    stopDictationWatch();
-    isRecordingClip = false;
-    if (wavRecorder) {
-      try { await wavRecorder.stop(); } catch {}
-      wavRecorder = null;
+async function startBackgroundLive() {
+  const s = Store.getSettings();
+  if (!s.apiKey) {
+    openPane('setView');
+    toast('Add a Gemini API key in Settings first.');
+    speakImmediate('No Gemini API key set. Open Settings and paste your key.');
+    return;
+  }
+  if (liveSession) {
+    await stopLiveVoiceCall(false);
+    $('btnMicDock')?.classList.remove('live');
+    if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
+    HUD.log('[MIC] OFF', 'warn');
+    return;
+  }
+
+  GeminiTTS.stop();
+  if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Connecting…';
+  $('btnMicDock')?.classList.add('live');
+
+  // Request mic permission in the user gesture.
+  const micReady = AudioEngine.prepareMic();
+  micReady.catch(() => {});
+
+  let userTurnText = '';
+  let aiTurnText = '';
+
+  liveSession = new GeminiLiveSession({
+    onState: (st) => {
+      const labels = { connecting: 'Connecting…', listening: 'Listening…', thinking: 'Thinking…', speaking: 'Speaking…', idle: 'Mic off' };
+      if ($('hudVoiceStat')) $('hudVoiceStat').textContent = labels[st] || st;
+    },
+    onUserTranscript: (txt) => { userTurnText += (userTurnText ? ' ' : '') + txt.trim(); },
+    onAiTranscript: (txt) => { aiTurnText += txt; },
+    onTurnComplete: () => {
+      if (userTurnText.trim()) Store.addMessage({ role: 'user', text: userTurnText.trim() });
+      if (aiTurnText.trim()) Store.addMessage({ role: 'assistant', text: aiTurnText.trim() });
+      renderChatMessages();
+      userTurnText = '';
+      aiTurnText = '';
+    },
+    onInterrupted: () => {
+      if (aiTurnText.trim()) Store.addMessage({ role: 'assistant', text: aiTurnText.trim() + ' [interrupted]' });
+      aiTurnText = '';
+      HUD.log('[LIVE] INTERRUPTED', 'dim');
+    },
+    onToolEvent: (ev) => { if (ev.phase === 'start') HUD.log('[TOOL] ' + ev.name, 'dim'); },
+    onLog: (line, lvl) => HUD.log(line, lvl),
+    onTimerDone: handleTimerDone,
+    onMicActive: () => { if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Listening…'; },
+    onError: (errMsg) => {
+      const nice = friendlyLiveError(errMsg);
+      toast(nice, 7000);
+      speakImmediate(nice);
+      HUD.log('[ERR LIVE] ' + nice, 'err');
+      $('btnMicDock')?.classList.remove('live');
+      if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
+      liveSession = null;
     }
-    await AudioEngine.stopMicStream();
+  });
+
+  try {
+    await micReady;
+    await liveSession.start();
+    if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Listening…';
+    HUD.log('[LIVE] BACKGROUND VOICE ACTIVE', 'ok');
+  } catch (err) {
+    const msg = friendlyLiveError(err?.message || String(err));
+    toast(msg, 7000);
+    speakImmediate(msg);
+    HUD.log('[ERR LIVE] ' + msg, 'err');
+    AudioEngine.cancelPreparedMic();
+    await stopLiveVoiceCall(false);
+    $('btnMicDock')?.classList.remove('live');
+    if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
+  }
+}
+
+async function toggleHomeMic() {
+  // Use real Live API (same model for voice + text) — like Gemini app.
+  if (liveSession) {
+    await stopLiveVoiceCall(false);
     $('btnMicDock')?.classList.remove('live');
     if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off';
     HUD.log('[MIC] OFF', 'warn');
     toast('Mic off.');
     return;
   }
-  try {
-    if (!Store.getSettings().apiKey) {
-      openPane('setView');
-      toast('Add a Gemini API key in Settings first.');
-      speakImmediate('No Gemini API key set. Open Settings and paste your key.');
-      return;
-    }
-    micKeepListening = true;
-    await startHomeListeningCycle();
-  } catch (err) {
-    micKeepListening = false;
-    isRecordingClip = false;
-    wavRecorder = null;
-    $('btnMicDock')?.classList.remove('live');
-    const msg = friendlyLiveError(err?.message || String(err));
-    showNote(msg, true);
-    toast(msg, 7000);
-    if (msg) speakImmediate(msg);
-    HUD.log('[ERR MIC] ' + msg, 'err');
-  }
+  // Stop any old STT loop if running
+  micKeepListening = false;
+  stopDictationWatch();
+  isRecordingClip = false;
+  if (wavRecorder) { try { await wavRecorder.stop(); } catch {} wavRecorder = null; }
+  await startBackgroundLive();
 }
 
 async function startHomeListeningCycle() {
