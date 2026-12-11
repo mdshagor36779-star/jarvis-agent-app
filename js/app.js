@@ -1007,7 +1007,8 @@ async function toggleHomeMic() {
 
 async function startHomeListeningCycle() {
   if (!micKeepListening) return;
-  if (isChatBusy) {
+  const ttsSpeaking = (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.speaking);
+  if (isChatBusy || AudioEngine.isPlaying() || ttsSpeaking) {
     setTimeout(() => { if (micKeepListening) startHomeListeningCycle(); }, 400);
     return;
   }
@@ -1087,7 +1088,8 @@ async function finishHomeDictation() {
     if (micKeepListening) {
       const waitAndListen = () => {
         if (!micKeepListening) { $('btnMicDock')?.classList.remove('live'); if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Mic off'; return; }
-        if (isChatBusy || AudioEngine.isPlaying()) { setTimeout(waitAndListen, 300); return; }
+        const ttsSpeaking = (typeof window !== 'undefined' && window.speechSynthesis && window.speechSynthesis.speaking);
+        if (isChatBusy || AudioEngine.isPlaying() || ttsSpeaking) { setTimeout(waitAndListen, 300); return; }
         if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Listening…';
         startHomeListeningCycle();
       };
