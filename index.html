@@ -299,70 +299,9 @@
 
       <div class="composer">
         <div class="crow">
-          <button type="button" class="cbtn" id="btnChatLive" aria-label="Start Live Voice Call" title="Live Voice Call">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M12 3v18M8 7v10M16 7v10M4 10v4M20 10v4"/></svg>
-          </button>
           <textarea id="chatInput" rows="1" maxlength="3000" placeholder="Message JARVIS…" autocomplete="off"></textarea>
           <button type="button" class="cbtn send" id="btnChatSend" aria-label="Send" disabled>
             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12l16-8-6 16-3-7z"/></svg>
-          </button>
-        </div>
-      </div>
-    </div>
-  </section>
-
-  <!-- ===== 5. REAL-TIME LIVE VOICE AGENT VIEW ===== -->
-  <section id="voiceView" class="screen-pane" aria-hidden="true" aria-label="Live Voice Agent">
-    <div class="pane-inner">
-      <header class="pane-hdr">
-        <button type="button" class="icon-btn" id="btnVoiceBack" aria-label="Minimize">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M15 5l-7 7 7 7"/></svg>
-        </button>
-        <div class="pane-ttl">
-          <h2>LIVE VOICE</h2>
-          <div class="st-line on"><span class="st-dot"></span><span id="voiceModelBadge">GEMINI-4-LIVE</span></div>
-        </div>
-        <button type="button" class="pill-btn" id="btnVoiceToChat">CHAT</button>
-      </header>
-
-      <div class="voice-body">
-        <div class="orb-wrap" id="voiceOrb">
-          <div class="orb-glow"></div>
-          <svg viewBox="0 0 240 240" fill="none" aria-hidden="true">
-            <defs>
-              <radialGradient id="vg">
-                <stop offset="0" stop-color="#d6f6ff"/>
-                <stop offset=".45" stop-color="#19c8ff" stop-opacity=".85"/>
-                <stop offset="1" stop-color="#19c8ff" stop-opacity="0"/>
-              </radialGradient>
-            </defs>
-            <g class="spin"><circle cx="120" cy="120" r="112" stroke="#0e5f86" stroke-width="1.5" stroke-dasharray="3 6"/></g>
-            <g class="spin s2"><circle cx="120" cy="120" r="96" stroke="#19c8ff" stroke-width="3" stroke-dasharray="64 36 24 36"/></g>
-            <g class="spin s3"><circle cx="120" cy="120" r="78" stroke="#0a7fb0" stroke-width="6" stroke-dasharray="1.5 6"/></g>
-            <circle cx="120" cy="120" r="60" stroke="#19c8ff" stroke-width="1.8"/>
-            <circle class="core" cx="120" cy="120" r="42" fill="url(#vg)"/>
-            <circle cx="120" cy="120" r="11" fill="#d6f6ff"/>
-          </svg>
-        </div>
-
-        <div class="voice-state-lbl" id="voiceStateLbl">CONNECTING…</div>
-
-        <div class="voice-alert" id="voiceAlert" hidden></div>
-
-        <div class="captions-box" id="voiceCaptions" aria-live="polite"></div>
-
-        <div class="voice-controls">
-          <button type="button" class="vctl" id="btnGrantMic" aria-label="Request Microphone Permission" title="Grant Microphone Permission">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"></rect><path d="M5 11a7 7 0 0 0 14 0"></path><path d="M12 14v8"></path></svg>
-          </button>
-          <button type="button" class="vctl" id="btnMuteMic" aria-label="Mute Microphone" title="Mute Mic">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><rect x="9" y="2" width="6" height="12" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8 21h8"/></svg>
-          </button>
-          <button type="button" class="vctl end" id="btnEndCall" aria-label="End Live Voice Call" title="End Call">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
-          </button>
-          <button type="button" class="vctl" id="btnInterruptAi" aria-label="Interrupt Speaking" title="Interrupt">
-            <svg viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
           </button>
         </div>
       </div>

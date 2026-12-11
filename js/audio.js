@@ -188,17 +188,22 @@ export const AudioEngine = {
 
     const src = ctx.createBufferSource();
     src.buffer = audioBuf;
-    src.connect(outAnalyser);
+    const gain = ctx.createGain();
+    src.connect(gain);
+    gain.connect(outAnalyser);
 
     const now = ctx.currentTime;
-    // Small jitter buffer: enough to hide network gaps without adding a
-    // noticeable delay. A late chunk re-arms the buffer instead of playing
-    // on top of the previous one (which sounded garbled).
     if (nextPlayTime < now + 0.02) {
       nextPlayTime = now + 0.06;
     }
     const startAt = nextPlayTime;
-    nextPlayTime += audioBuf.duration;
+    const endAt = startAt + audioBuf.duration;
+    const fade = Math.min(0.015, audioBuf.duration / 4);
+    gain.gain.setValueAtTime(0.0001, startAt);
+    gain.gain.linearRampToValueAtTime(1, startAt + fade);
+    gain.gain.setValueAtTime(1, Math.max(startAt + fade, endAt - fade));
+    gain.gain.linearRampToValueAtTime(0.0001, endAt);
+    nextPlayTime = endAt;
 
     activeSources.add(src);
     src.onended = () => {

@@ -1312,7 +1312,6 @@ function init() {
     if (cur) GeminiTTS.stop();
   });
   $('btnStopVoice')?.addEventListener('click', () => GeminiTTS.stop());
-  $('btnChatLive')?.addEventListener('click', startLiveVoiceCall);
 
   $('execToggle')?.addEventListener('click', () => {
     const list = $('execList');
@@ -1368,27 +1367,6 @@ function init() {
     }
   });
 
-  // Live Voice overlay controls
-  $('btnGrantMic')?.addEventListener('click', () => requestMicPermission());
-  $('btnVoiceBack')?.addEventListener('click', () => closePane('voiceView'));
-  $('btnEndCall')?.addEventListener('click', () => stopLiveVoiceCall(true));
-  $('btnMuteMic')?.addEventListener('click', () => {
-    const willMute = !AudioEngine.isMicMuted();
-    AudioEngine.setMicMuted(willMute);
-    $('btnMuteMic').classList.toggle('active', willMute);
-    if (willMute) {
-      // Muting the mic also mutes the AI's speech.
-      GeminiTTS.stop();
-      AudioEngine.interruptPlayback();
-    }
-  });
-  $('btnInterruptAi')?.addEventListener('click', () => {
-    if (liveSession) liveSession.interrupt();
-  });
-  $('btnVoiceToChat')?.addEventListener('click', () => {
-    closePane('voiceView');
-    openPane('chatView');
-  });
 
   // Drawer tabs & actions
   $('btnDrawerClose')?.addEventListener('click', () => closePane('drawerView'));
