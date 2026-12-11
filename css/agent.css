@@ -55,11 +55,22 @@
   padding: calc(calc(8px * var(--s, 1)) + var(--sat)) calc(12px * var(--s, 1)) calc(8px * var(--s, 1));
   border-bottom: 1.5px solid var(--line);
   background: rgba(4, 16, 28, .94);
+  flex-wrap: nowrap;
+  overflow: hidden;
+  min-height: calc(56px * var(--s, 1));
+}
+#btnStopVoice {
+  padding: 4px 8px;
+  font-size: calc(10px * var(--s, 1));
+  letter-spacing: 1px;
+  white-space: nowrap;
+  flex: none;
 }
 
 .pane-ttl {
   flex: 1;
   min-width: 0;
+  overflow: hidden;
 }
 
 .pane-ttl h2 {
@@ -69,6 +80,7 @@
   letter-spacing: calc(4px * var(--s, 1));
   color: var(--cy);
   line-height: 1.1;
+  white-space: nowrap;
 }
 
 .st-line {
@@ -79,6 +91,13 @@
   letter-spacing: 1.5px;
   color: var(--cy2);
   margin-top: 2px;
+  min-width: 0;
+}
+.st-line span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
 }
 
 .st-dot {

@@ -216,6 +216,9 @@ async function submitChatText(rawText) {
   const text = String(rawText || '').trim();
   if (!text || isChatBusy) return;
 
+  // Stop any previous TTS so the new reply doesn't overlap.
+  GeminiTTS.stop();
+
   // Simple voice/mic commands work from chat too (not saved as chat messages).
   const low = text.toLowerCase();
   if (low === 'mute' || low === 'mute ai' || low === 'stop voice' || low === 'voice off') {
@@ -486,8 +489,8 @@ function speakImmediate(text) {
     window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(clean.slice(0, 320));
     u.lang = /[\u0980-\u09FF]/.test(clean) ? 'bn-BD' : 'en-US';
-    u.rate = 1.04;
-    u.pitch = 1;
+    u.rate = 1.02;
+    u.pitch = 0.82;
     u.volume = 1;
     window.speechSynthesis.speak(u);
   } catch { /* speech is best-effort */ }

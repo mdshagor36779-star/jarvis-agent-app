@@ -25,6 +25,10 @@ export const HUD = {
       root.style.setProperty('--s', s.toFixed(3));
       root.style.setProperty('--vh', (h / 100) + 'px');
       root.style.setProperty('--app-h', h + 'px');
+      // Prevent stuck scroll after keyboard close.
+      const sc = document.scrollingElement || document.documentElement;
+      if (sc && sc.scrollTop) sc.scrollTop = 0;
+      if (window.scrollY) window.scrollTo(0, 0);
     };
     // The on-screen keyboard fires many visualViewport resize events while it
     // animates; coalescing them keeps typing responsive.
@@ -35,11 +39,25 @@ export const HUD = {
     };
     measure();
     window.addEventListener('resize', fit);
-    if (window.visualViewport) window.visualViewport.addEventListener('resize', fit);
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', fit);
+      window.visualViewport.addEventListener('scroll', fit);
+    }
     window.addEventListener('orientationchange', () => {
       maxH = { p: 0, l: 0 };
       setTimeout(fit, 280);
     });
+    const resetScroll = () => {
+      window.scrollTo(0, 0);
+      const sc = document.scrollingElement || document.documentElement;
+      if (sc) sc.scrollTop = 0;
+      document.body.scrollTop = 0;
+    };
+    document.addEventListener('focusout', () => setTimeout(resetScroll, 80));
+    document.addEventListener('focusin', () => setTimeout(resetScroll, 120));
+    if (window.visualViewport) {
+      window.visualViewport.addEventListener('resize', () => setTimeout(resetScroll, 60));
+    }
   },
 
   initRain(canvas) {

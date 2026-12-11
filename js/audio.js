@@ -159,8 +159,11 @@ registerProcessor('jarvis-mic-processor', JarvisMicProcessor);
 `;
 
 export const AudioEngine = {
-  unlock() {
-    ensurePlayContext();
+  async unlock() {
+    const ctx = ensurePlayContext();
+    if (ctx && ctx.state === 'suspended') {
+      try { await ctx.resume(); } catch {}
+    }
   },
 
   isPlaying() {
@@ -198,7 +201,7 @@ export const AudioEngine = {
     }
     const startAt = nextPlayTime;
     const endAt = startAt + audioBuf.duration;
-    const fade = Math.min(0.015, audioBuf.duration / 4);
+    const fade = Math.min(0.03, audioBuf.duration / 4);
     gain.gain.setValueAtTime(0.0001, startAt);
     gain.gain.linearRampToValueAtTime(1, startAt + fade);
     gain.gain.setValueAtTime(1, Math.max(startAt + fade, endAt - fade));
@@ -209,12 +212,15 @@ export const AudioEngine = {
     src.onended = () => {
       activeSources.delete(src);
       if (activeSources.size === 0) {
+        // Reset schedule so next utterance starts cleanly (no stale gap).
+        try { nextPlayTime = (playCtx ? playCtx.currentTime : 0); } catch {}
         onIdleCallbacks.forEach(fn => {
           try { fn(); } catch { /* ignore */ }
         });
       }
     };
     src.start(startAt);
+    try { src.stop(endAt + 0.04); } catch { /* ignore */ }
   },
 
   interruptPlayback() {

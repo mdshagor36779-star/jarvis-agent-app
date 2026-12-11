@@ -423,122 +423,164 @@ class StreamingTtsManager {
     const key = cleanApiKey(s.apiKey);
     this.running = true;
     if (this.onStateChange) this.onStateChange(true);
-    AudioEngine.unlock();
+    await AudioEngine.unlock();
 
     // Auto: prefer browser speech for instant voice when available.
     // Set ttsEngine='gemini' to force Gemini TTS.
     const hasBrowserTts = typeof window !== 'undefined' && !!window.speechSynthesis && !!window.SpeechSynthesisUtterance;
     const preferBrowser = s.ttsEngine === 'gemini' ? false : (s.ttsEngine === 'browser' || hasBrowserTts);
 
-    while (this.queue.length && this.epoch === myEpoch) {
+    while (this.epoch === myEpoch) {
+      if (!this.queue.length) {
+        // Grace period: streaming may enqueue the next sentence shortly.
+        const graceEnd = Date.now() + 900;
+        while (!this.queue.length && this.epoch === myEpoch && Date.now() < graceEnd) {
+          await new Promise(r => setTimeout(r, 80));
+        }
+        if (!this.queue.length || this.epoch !== myEpoch) break;
+      }
       const sentence = this.queue.shift();
       // Fast path: browser speechSynthesis (instant, no network).
-      if (preferBrowser && window.speechSynthesis) {
-        try { await this._browserSpeakAsync(sentence); } catch {}
-        continue;
+      if (preferBrowser && hasBrowserTts) {
+        try { await this._browserSpeakAsync(sentence); continue; } catch {}
       }
       // Gemini TTS path (needs API key).
+      let played = false;
       if (key) {
-        try {
-          await this._streamSentence(sentence, s, key, myEpoch);
-          continue;
-        } catch (err) {
-          if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
-          // fall through to browser
+        for (let attempt = 0; attempt < 2 && !played && this.epoch === myEpoch; attempt++) {
+          try {
+            await this._streamSentence(sentence, s, key, myEpoch);
+            played = true;
+          } catch (err) {
+            if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+            if (attempt === 0) await new Promise(r => setTimeout(r, 250));
+          }
         }
       }
-      // Fallback to browser if Gemini failed/unavailable.
-      try { await this._browserSpeakAsync(sentence); } catch {}
+      if (played) continue;
+      // Fallback to browser only if it actually exists.
+      if (hasBrowserTts) {
+        try { await this._browserSpeakAsync(sentence); } catch {}
+      }
+      // If no TTS available at all, skip silently (text is already shown).
     }
 
     if (this.epoch === myEpoch) {
-      // wait briefly for any queued audio to finish
-      this.running = false;
-      if (!AudioEngine.isPlaying() && this.onStateChange) {
-        this.onStateChange(false);
+      // Wait for queued PCM audio to actually finish before reporting idle.
+      const waitEnd = Date.now() + 30000;
+      while (this.epoch === myEpoch && (AudioEngine.isPlaying() || (window.speechSynthesis && window.speechSynthesis.speaking)) && Date.now() < waitEnd) {
+        await new Promise(r => setTimeout(r, 120));
       }
+      if (this.epoch === myEpoch) await new Promise(r => setTimeout(r, 120));
+      if (this.epoch === myEpoch) {
+        this.running = false;
+        if (this.onStateChange) this.onStateChange(false);
+      }
+    } else {
+      this.running = false;
     }
   }
 
   async _streamSentence(text, settings, key, myEpoch) {
     this.ctrl = new AbortController();
-    const ttsModel = settings.ttsModel || 'gemini-3.8-flash-lite-tts';
-    const voice = settings.ttsVoice || 'Orus';
+    const preferred = settings.ttsModel || 'gemini-3.8-flash-lite-tts';
+    const voice = settings.ttsVoice || 'Charon';
+    // Fallback list: some keys have quota 0 on lite-tts but allow others.
+    const candidates = [preferred, 'gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts']
+      .filter((v, i, a) => v && a.indexOf(v) === i);
 
-    // Try GenerateContent TTS first (single response, reliable). The
-    // Interactions streaming endpoint was slower to first audio.
-    try {
-      const gcRes = await postGenerateContent(ttsModel, {
-        contents: [{ role: 'user', parts: [{ text }] }],
-        generationConfig: {
-          responseModalities: ['AUDIO'],
-          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+    let lastErr = null;
+    for (const ttsModel of candidates) {
+      if (this.epoch !== myEpoch) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      // Try GenerateContent TTS first (single response, reliable).
+      try {
+        const gcRes = await postGenerateContent(ttsModel, {
+          contents: [{ role: 'user', parts: [{ text }] }],
+          generationConfig: {
+            responseModalities: ['AUDIO'],
+            speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
+          }
+        }, key, false, this.ctrl.signal, 20000);
+
+        const gcData = await gcRes.json();
+        const parts = gcData?.candidates?.[0]?.content?.parts || [];
+        let played = false;
+        for (const p of parts) {
+          if (p.inlineData?.data && this.epoch === myEpoch) {
+            played = true;
+            AudioEngine.enqueuePcmBase64(p.inlineData.data, 24000);
+          }
         }
-      }, key, false, this.ctrl.signal, 20000);
-
-      const gcData = await gcRes.json();
-      const parts = gcData?.candidates?.[0]?.content?.parts || [];
-      let played = false;
-      for (const p of parts) {
-        if (p.inlineData?.data && this.epoch === myEpoch) {
-          played = true;
-          AudioEngine.enqueuePcmBase64(p.inlineData.data, 24000);
+        if (played) {
+          // Remember the working model for next time (no settings spam).
+          if (ttsModel !== preferred) { try { Store.updateSettings({ ttsModel }); } catch {} }
+          return;
+        }
+      } catch (err) {
+        lastErr = err;
+        if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
+        // try next model on quota/404/5xx
+        if (![429, 404, 400, 403, 500, 503].includes(err?.status) && err?.name !== 'TimeoutError') {
+          // still try interactions below before giving up on this model
+        } else {
+          continue;
         }
       }
-      if (played) return;
-    } catch (err) {
-      if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
-      // fall through to interactions TTS
-    }
 
-    // Interactions TTS fallback (streaming)
-    try {
-      const body = {
-        model: ttsModel,
-        input: [{
-          type: 'user_input',
-          content: [{
-            type: 'text',
-            text,
-            annotations: [{
-              type: 'speech_metadata',
-              style: 'natural, crisp, warm, human-like conversational pace',
+      // Interactions TTS fallback (streaming) for this model.
+      try {
+        const body = {
+          model: ttsModel,
+          input: [{
+            type: 'user_input',
+            content: [{
+              type: 'text',
+              text,
+              annotations: [{
+                type: 'speech_metadata',
+                style: 'deep, calm, confident, clear male JARVIS-like assistant voice. natural pace, no robotic tone.',
+              }]
             }]
-          }]
-        }],
-        response_format: { type: 'audio' },
-        generation_config: {
-          speech_config: [{ voice }]
-        },
-        stream: true,
-      };
+          }],
+          response_format: { type: 'audio' },
+          generation_config: {
+            speech_config: [{ voice }]
+          },
+          stream: true,
+        };
 
-      const res = await postInteraction(body, key, this.ctrl.signal, 20000);
-      let gotAudio = false;
-      await parseSseStream(res, (evt) => {
-        if (this.epoch !== myEpoch) return;
-        if (evt.event_type === 'step.delta' && evt.delta?.type === 'audio' && evt.delta?.data) {
-          gotAudio = true;
-          AudioEngine.enqueuePcmBase64(evt.delta.data, 24000);
-        } else if (evt.event_type === 'interaction.completed' && evt.interaction?.steps && !gotAudio) {
-          for (const st of evt.interaction.steps) {
-            if (st.type === 'model_output' && Array.isArray(st.content)) {
-              for (const c of st.content) {
-                if (c.type === 'audio' && c.data) {
-                  gotAudio = true;
-                  AudioEngine.enqueuePcmBase64(c.data, 24000);
+        const res = await postInteraction(body, key, this.ctrl.signal, 20000);
+        let gotAudio = false;
+        await parseSseStream(res, (evt) => {
+          if (this.epoch !== myEpoch) return;
+          if (evt.event_type === 'step.delta' && evt.delta?.type === 'audio' && evt.delta?.data) {
+            gotAudio = true;
+            AudioEngine.enqueuePcmBase64(evt.delta.data, 24000);
+          } else if (evt.event_type === 'interaction.completed' && evt.interaction?.steps && !gotAudio) {
+            for (const st of evt.interaction.steps) {
+              if (st.type === 'model_output' && Array.isArray(st.content)) {
+                for (const c of st.content) {
+                  if (c.type === 'audio' && c.data) {
+                    gotAudio = true;
+                    AudioEngine.enqueuePcmBase64(c.data, 24000);
+                  }
                 }
               }
             }
           }
+        });
+        if (gotAudio) {
+          if (ttsModel !== preferred) { try { Store.updateSettings({ ttsModel }); } catch {} }
+          return;
         }
-      });
-      if (gotAudio) return;
-    } catch (err) {
-      if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
+      } catch (err) {
+        lastErr = err;
+        if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
+        continue;
+      }
     }
 
-    throw new Error('No audio returned by Gemini TTS');
+    throw lastErr || new Error('No audio returned by Gemini TTS');
   }
 
   _pickBrowserVoice(lang) {
@@ -813,10 +855,20 @@ export async function runAgentTurn(userText, hooks = {}) {
         this.spokenCursor = this.fullText.length;
         return;
       }
-      const match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
-      if (match && match[1].trim().length >= 50) {
+      // Prefer sentence boundaries; fall back to comma/colon for faster first audio.
+      let match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
+      if (!match) match = unsent.match(/^([\s\S]*?[,:;\u2014])(\s+|$)/);
+      const minLen = this.spokenCursor === 0 ? 18 : 28;
+      if (match && match[1].trim().length >= minLen) {
         GeminiTTS.enqueue(match[1]);
         this.spokenCursor += match[0].length;
+      } else if (unsent.trim().length >= 140) {
+        // Force-flush long text with no punctuation so voice doesn't lag behind.
+        const cut = unsent.slice(0, 140);
+        const lastSpace = cut.lastIndexOf(' ');
+        const chunk = lastSpace > 40 ? cut.slice(0, lastSpace) : cut;
+        GeminiTTS.enqueue(chunk);
+        this.spokenCursor += chunk.length;
       }
     }
   };

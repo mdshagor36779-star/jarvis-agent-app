@@ -59,7 +59,7 @@ export const DEFAULT_SETTINGS = {
   apiKey: '',
   coreModel: 'gemini-3.5-flash-lite',
   liveModel: 'gemini-3.1-flash-live-preview',
-  ttsModel: 'gemini-3.8-flash-lite-tts',
+  ttsModel: 'gemini-3.8-flash-tts',
   ttsEngine: 'auto',
   ttsVoice: 'Orus',
   sttModel: 'gemini-3.5-transcribe',
@@ -119,8 +119,8 @@ if (!state.settings.apiKey) {
 }
 
 
-// Migrate old default voice to male Orus (fixes "female voice" complaint).
-if (!state.settings.ttsVoice || state.settings.ttsVoice === 'Charon') {
+// Migrate old default voice to deep male Charon (Jarvis-like).
+if (!state.settings.ttsVoice || state.settings.ttsVoice === 'Orus') {
   state.settings.ttsVoice = DEFAULT_SETTINGS.ttsVoice;
   lsWrite('settings', state.settings);
 }

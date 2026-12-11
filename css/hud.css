@@ -222,15 +222,22 @@
 #lock h1 {
   font-family: Orbitron, sans-serif;
   font-weight: 500;
-  font-size: min(6vw, calc(var(--vh, 1vh) * 3.2));
-  letter-spacing: .3em;
+  font-size: clamp(16px, min(6vw, calc(var(--vh, 1vh) * 3.2)), 32px);
+  letter-spacing: .28em;
   color: var(--cy);
   text-shadow: 0 0 16px rgba(25, 200, 255, .5);
+  white-space: nowrap;
+  text-align: center;
+  max-width: 92vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 #lock .sub {
   font-size: clamp(10px, 2.9vw, 13px);
   letter-spacing: .32em;
   color: var(--cy2);
+  white-space: nowrap;
+  text-align: center;
 }
 #lock .dots {
   display: flex;
@@ -249,7 +256,7 @@
 #lock .dots.bad i { background: var(--red); border-color: var(--red); box-shadow: 0 0 10px var(--red); }
 #lock .dots.ok i { background: var(--hi); border-color: var(--hi); box-shadow: 0 0 14px var(--cy); }
 @keyframes shake { 20%, 60% { transform: translateX(-9px); } 40%, 80% { transform: translateX(9px); } }
-#lock .msg { min-height: 1.4em; font-size: clamp(11px, 3vw, 13px); letter-spacing: .2em; color: var(--cy2); }
+#lock .msg { min-height: 1.4em; font-size: clamp(11px, 3vw, 13px); letter-spacing: .2em; color: var(--cy2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: min(90vw, 360px); text-align: center; }
 #lock .msg.bad { color: #ff7a7a; }
 #lock .msg.ok { color: var(--cy); }
 #lock .pad {
