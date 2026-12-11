@@ -60,6 +60,7 @@ export const DEFAULT_SETTINGS = {
   coreModel: 'gemini-3.5-flash-lite',
   liveModel: 'gemini-3.1-flash-live-preview',
   ttsModel: 'gemini-3.8-flash-lite-tts',
+  ttsEngine: 'auto',
   ttsVoice: 'Orus',
   sttModel: 'gemini-3.5-transcribe',
   lang: 'bn',

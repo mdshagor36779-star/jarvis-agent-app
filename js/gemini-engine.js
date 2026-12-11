@@ -403,6 +403,7 @@ class StreamingTtsManager {
       try { this.ctrl.abort(); } catch { /* ignore */ }
       this.ctrl = null;
     }
+    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
     AudioEngine.interruptPlayback();
     this.running = false;
     if (this.onStateChange) this.onStateChange(false);
@@ -420,22 +421,38 @@ class StreamingTtsManager {
   async _drain(myEpoch) {
     const s = Store.getSettings();
     const key = cleanApiKey(s.apiKey);
-    if (!key) { this.queue = []; return; }
     this.running = true;
     if (this.onStateChange) this.onStateChange(true);
     AudioEngine.unlock();
 
+    // Auto: prefer browser speech for instant voice when available.
+    // Set ttsEngine='gemini' to force Gemini TTS.
+    const hasBrowserTts = typeof window !== 'undefined' && !!window.speechSynthesis && !!window.SpeechSynthesisUtterance;
+    const preferBrowser = s.ttsEngine === 'gemini' ? false : (s.ttsEngine === 'browser' || hasBrowserTts);
+
     while (this.queue.length && this.epoch === myEpoch) {
       const sentence = this.queue.shift();
-      try {
-        await this._streamSentence(sentence, s, key, myEpoch);
-      } catch (err) {
-        if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
-        this._browserFallbackSpeak(sentence);
+      // Fast path: browser speechSynthesis (instant, no network).
+      if (preferBrowser && window.speechSynthesis) {
+        try { await this._browserSpeakAsync(sentence); } catch {}
+        continue;
       }
+      // Gemini TTS path (needs API key).
+      if (key) {
+        try {
+          await this._streamSentence(sentence, s, key, myEpoch);
+          continue;
+        } catch (err) {
+          if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+          // fall through to browser
+        }
+      }
+      // Fallback to browser if Gemini failed/unavailable.
+      try { await this._browserSpeakAsync(sentence); } catch {}
     }
 
     if (this.epoch === myEpoch) {
+      // wait briefly for any queued audio to finish
       this.running = false;
       if (!AudioEngine.isPlaying() && this.onStateChange) {
         this.onStateChange(false);
@@ -524,17 +541,54 @@ class StreamingTtsManager {
     throw new Error('No audio returned by Gemini TTS');
   }
 
-  _browserFallbackSpeak(text) {
+  _pickBrowserVoice(lang) {
     try {
-      if (!window.speechSynthesis) {
-        // No browser TTS available; log so the user can see why voice is silent.
-        try { window.__jarvisLastTtsError = 'NO_BROWSER_TTS'; } catch {}
-        return;
+      const voices = window.speechSynthesis ? window.speechSynthesis.getVoices() : [];
+      if (!voices.length) return null;
+      const wantBangla = /^bn/i.test(lang);
+      const langPrefix = wantBangla ? 'bn' : 'en';
+      const pool = voices.filter(v => (v.lang || '').toLowerCase().startsWith(langPrefix));
+      const anyPool = pool.length ? pool : voices;
+      // Prefer a male-sounding voice name when possible.
+      const maleHints = /male|daniel|alex|fred|jorge|tom|david|mark|james|rishi|google uk english male|microsoft david|microsoft mark/i;
+      const femaleHints = /female|samantha|karen|victoria|zira|susan|hazel|google uk english female|microsoft zira/i;
+      const male = anyPool.find(v => maleHints.test(v.name) && !femaleHints.test(v.name));
+      if (male) return male;
+      // Avoid obvious female names if we can.
+      const notFemale = anyPool.find(v => !femaleHints.test(v.name));
+      return notFemale || anyPool[0] || null;
+    } catch { return null; }
+  }
+
+  async _browserSpeakAsync(text) {
+    if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
+      throw new Error('NO_BROWSER_TTS');
+    }
+    return new Promise((resolve) => {
+      try {
+        const u = new SpeechSynthesisUtterance(text);
+        const isBn = /[\u0980-\u09FF]/.test(text);
+        u.lang = isBn ? 'bn-IN' : 'en-US';
+        const v = this._pickBrowserVoice(u.lang);
+        if (v) u.voice = v;
+        u.rate = 1.0;
+        u.pitch = 0.95;
+        u.volume = 1;
+        let done = false;
+        const finish = () => { if (done) return; done = true; resolve(); };
+        u.onend = finish;
+        u.onerror = finish;
+        // Safety timeout so we never hang.
+        setTimeout(finish, Math.max(4000, text.length * 120));
+        window.speechSynthesis.speak(u);
+      } catch {
+        resolve();
       }
-      const u = new SpeechSynthesisUtterance(text);
-      u.lang = /[\u0980-\u09FF]/.test(text) ? 'bn-BD' : 'en-US';
-      window.speechSynthesis.speak(u);
-    } catch { /* ignore */ }
+    });
+  }
+
+  _browserFallbackSpeak(text) {
+    this._browserSpeakAsync(text).catch(() => {});
   }
 }
 
@@ -623,7 +677,7 @@ async function runGenerateContentTurn(userText, hooks, settings, key, speakState
       systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
       contents: history,
       tools: getGenerateContentTools(includeSearch),
-      generationConfig: { maxOutputTokens: 4096 },
+      generationConfig: { maxOutputTokens: 8192 },
     };
 
     let res;
@@ -783,7 +837,7 @@ export async function runAgentTurn(userText, hooks = {}) {
       if (useGenConfig) {
         body.generation_config = {
           thinking_level: /flash-lite/.test(model) ? 'minimal' : 'low',
-          max_output_tokens: 4096,
+          max_output_tokens: 8192,
         };
       }
       if (previousId) body.previous_interaction_id = previousId;
