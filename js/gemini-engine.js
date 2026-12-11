@@ -814,7 +814,7 @@ export async function runAgentTurn(userText, hooks = {}) {
         return;
       }
       const match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
-      if (match && match[1].trim().length >= 16) {
+      if (match && match[1].trim().length >= 50) {
         GeminiTTS.enqueue(match[1]);
         this.spokenCursor += match[0].length;
       }
