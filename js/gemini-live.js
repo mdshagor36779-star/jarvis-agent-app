@@ -5,10 +5,10 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-12-6';
-import { AudioEngine } from './audio.js?v=2026-12-12-6';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-12-6';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-12-6';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-12-7';
+import { AudioEngine } from './audio.js?v=2026-12-12-7';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-12-7';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-12-7';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SETUP_TIMEOUT_MS = 18000;

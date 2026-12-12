@@ -4,14 +4,14 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, TTS_VOICES, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-12-6';
-import { AudioEngine } from './audio.js?v=2026-12-12-6';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-6';
+} from './store.js?v=2026-12-12-7';
+import { AudioEngine } from './audio.js?v=2026-12-12-7';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-7';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-12-6';
-import { HUD } from './hud.js?v=2026-12-12-6';
-import { Auth } from './auth.js?v=2026-12-12-6';
+} from './gemini-engine.js?v=2026-12-12-7';
+import { HUD } from './hud.js?v=2026-12-12-7';
+import { Auth } from './auth.js?v=2026-12-12-7';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1279,7 +1279,7 @@ function validateAuthInput(identifier, password) {
 }
 
 function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
-function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; }
+function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); }
 
 function showAuthScreen() {
   document.documentElement.classList.remove('lock', 'intro');
@@ -1612,7 +1612,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-12-netonly-6';
+    const SW_BUILD = '2026-12-12-netonly-7';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
