@@ -4,15 +4,15 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-12-8';
-import { AudioEngine } from './audio.js?v=2026-12-12-8';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-8';
-import { LiveTts } from './live-tts.js?v=2026-12-12-8';
+} from './store.js?v=2026-12-12-9';
+import { AudioEngine } from './audio.js?v=2026-12-12-9';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-9';
+import { LiveTts } from './live-tts.js?v=2026-12-12-9';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-12-8';
-import { HUD } from './hud.js?v=2026-12-12-8';
-import { Auth } from './auth.js?v=2026-12-12-8';
+} from './gemini-engine.js?v=2026-12-12-9';
+import { HUD } from './hud.js?v=2026-12-12-9';
+import { Auth } from './auth.js?v=2026-12-12-9';
 
 const $ = (id) => document.getElementById(id);
 
@@ -807,7 +807,7 @@ async function readClipboardText() {
     if (navigator.clipboard && navigator.clipboard.readText) {
       const text = await Promise.race([
         navigator.clipboard.readText(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1800)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1200)),
       ]);
       if (text) return text;
     }
@@ -1519,7 +1519,7 @@ function init() {
   };
   GeminiTTS.onQuota = () => {
     HUD.log('[SYS] GEMINI TTS QUOTA REACHED — REALTIME VOICE', 'warn');
-    toast('Gemini TTS daily limit reached. Switching to realtime voice.', 6000);
+    toast('Voice limit reached. Switching to realtime voice.', 6000);
   };
   // Chat voice falls back to the realtime voice model (same voice) when the
   // Gemini TTS endpoint is out of free quota.
@@ -1705,7 +1705,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-12-netonly-8';
+    const SW_BUILD = '2026-12-12-netonly-9';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
