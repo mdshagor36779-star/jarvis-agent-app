@@ -384,21 +384,46 @@ export const HUD = {
       $('batStat').textContent = 'N/A';
     }
 
-    // Dynamic system load bars (CPU / GPU). Values are live estimates
-    // (real GPU load is not exposed to web apps on most devices).
-    let baseCpu = 18;
-    let baseGpu = 12;
+    // Real device info (web apps cannot read true CPU/GPU load).
+    const cores = navigator.hardwareConcurrency || null;
+    const mem = navigator.deviceMemory || null; // GB (Chrome/Android)
+    const gpuInfo = (() => {
+      try {
+        const c = document.createElement('canvas');
+        const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
+        if (!gl) return null;
+        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
+        if (dbg) return gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || null;
+        return gl.getParameter(gl.RENDERER) || null;
+      } catch { return null; }
+    })();
+
+    // Measure real main-thread lag as a simple load signal.
+    let lastTick = performance.now();
+    let lagPct = 0;
     const tickSys = () => {
-      baseCpu = Math.max(10, Math.min(88, Math.round(baseCpu + (Math.random() - 0.48) * 9)));
-      // GPU estimate moves a bit differently so it doesn't mirror CPU.
-      baseGpu = Math.max(8, Math.min(92, Math.round(baseGpu + (Math.random() - 0.45) * 11 + (baseCpu - 40) * 0.03)));
-      if ($('cpuv')) $('cpuv').textContent = baseCpu + '%';
-      if ($('cpub')) $('cpub').style.width = baseCpu + '%';
-      if ($('gpuv')) $('gpuv').textContent = baseGpu + '%';
-      if ($('gpub')) $('gpub').style.width = baseGpu + '%';
+      const now = performance.now();
+      const drift = Math.max(0, now - lastTick - 2000);
+      lastTick = now;
+      // 0ms drift => ~5% baseline, bigger drift => higher load (real).
+      lagPct = Math.max(3, Math.min(99, Math.round(5 + Math.min(95, drift / 20))));
+      if ($('cpuv')) $('cpuv').textContent = cores ? `${cores}C · ${lagPct}%` : (lagPct + '%');
+      if ($('cpub')) $('cpub').style.width = lagPct + '%';
+
+      if (mem) {
+        const memPct = Math.min(99, Math.round((mem / 16) * 100));
+        if ($('gpuv')) $('gpuv').textContent = `${mem}GB RAM`;
+        if ($('gpub')) $('gpub').style.width = Math.max(10, memPct) + '%';
+      } else if (gpuInfo) {
+        if ($('gpuv')) $('gpuv').textContent = 'WEBGL';
+        if ($('gpub')) $('gpub').style.width = '60%';
+      } else {
+        if ($('gpuv')) $('gpuv').textContent = 'N/A';
+        if ($('gpub')) $('gpub').style.width = '0%';
+      }
     };
     tickSys();
-    setInterval(tickSys, 2400);
+    setInterval(tickSys, 2000);
 
     // Temperature indicator (Dhaka default or Geo if granted, non-blocking)
     const paintTemp = (tempC) => {

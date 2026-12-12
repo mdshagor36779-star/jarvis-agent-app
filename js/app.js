@@ -3,7 +3,7 @@
  */
 
 import {
-  Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, TTS_VOICES, AGENT_MODES
+  Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, TTS_VOICES, VOICE_PERSONAS, AGENT_MODES
 } from './store.js';
 import { AudioEngine } from './audio.js';
 import { GeminiLiveSession } from './gemini-live.js';
@@ -11,6 +11,7 @@ import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
 } from './gemini-engine.js';
 import { HUD } from './hud.js';
+import { Auth } from './auth.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -169,9 +170,7 @@ function renderChatMessages() {
         ).join('')}</div>`
       : '';
     const who = m.role === 'user' ? 'YOU' : m.role === 'error' ? 'SYSTEM ERROR' : 'JARVIS';
-    const speakBtn = (m.role === 'assistant' && m.text)
-      ? `<button type="button" class="mini-act" data-act="speak" data-id="${m.id}">SPEAK</button>`
-      : '';
+    const speakBtn = '';
     const retryBtn = (m.role === 'error')
       ? `<button type="button" class="mini-act" data-act="retry" data-id="${m.id}">RETRY</button>`
       : '';
@@ -216,6 +215,8 @@ async function submitChatText(rawText) {
   const text = String(rawText || '').trim();
   if (!text || isChatBusy) return;
 
+  // Unlock audio in the user gesture so auto-speak can play later.
+  AudioEngine.unlock();
   // Stop any previous TTS so the new reply doesn't overlap.
   GeminiTTS.stop();
 
@@ -288,6 +289,9 @@ async function submitChatText(rawText) {
           row.textContent = partial;
           $('msgList').scrollTop = $('msgList').scrollHeight;
         }
+        // Hide thinking dots once real text starts streaming.
+        const dots = $('typingRow');
+        if (dots && partial && partial.trim()) dots.style.display = 'none';
       },
       onToolsUpdate: (tools) => {
         Store.updateMessage(assistantMsg.id, { tools });
@@ -856,9 +860,12 @@ function renderSettings() {
     `<button type="button" data-lang="${k}" aria-pressed="${s.lang === k}">${lbl}</button>`
   ).join('');
 
-  const voiceOptions = TTS_VOICES.map(v =>
-    `<option value="${v}" ${s.ttsVoice === v ? 'selected' : ''}>${v}</option>`
-  ).join('');
+  const selectedVoice = (s.voicePersona === 'myraa') ? 'MYRAA' : (s.voicePersona === 'jarvis' ? 'JARVIS' : (s.ttsVoice || 'JARVIS'));
+  const voiceOptions = TTS_VOICES.map(v => {
+    const label = v === 'JARVIS' ? 'JARVIS (Male)' : v === 'MYRAA' ? 'MYRAA (Female)' : v;
+    const sel = (selectedVoice === v) ? 'selected' : '';
+    return `<option value="${v}" ${sel}>${label}</option>`;
+  }).join('');
 
   const coreDesc = (CORE_MODELS.find(m => m.id === s.coreModel) || {}).desc || '';
 
@@ -1161,6 +1168,94 @@ async function finishHomeDictation() {
   }
 }
 /* ===== WIRE ALL EVENTS ===== */
+let authMode = 'login'; // login | signup
+let authMethod = 'gmail'; // gmail | phone
+
+function setAuthMsg(msg, ok=false) {
+  const el = $('authMsg');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'auth-msg' + (ok ? ' ok' : '');
+}
+function updateAuthUI() {
+  const isPhone = authMethod === 'phone';
+  $('authIdLabel').textContent = isPhone ? 'Mobile Number' : 'Gmail';
+  $('authId').type = isPhone ? 'tel' : 'email';
+  $('authId').placeholder = isPhone ? '01XXXXXXXXX' : 'example@gmail.com';
+  $('authSub').textContent = authMode === 'login' ? 'Login to continue' : 'Create your account';
+  $('btnAuthSubmit').textContent = authMode === 'login' ? 'LOGIN' : 'SIGN UP';
+  $('btnAuthToggle').textContent = authMode === 'login' ? 'CREATE ACCOUNT' : 'I HAVE ACCOUNT';
+  document.querySelectorAll('[data-auth-tab]').forEach(b => b.classList.toggle('active', b.dataset.authTab === authMethod));
+  setAuthMsg('');
+}
+function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
+function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; }
+
+async function syncCloudToLocal() {
+  try {
+    const data = await Auth.loadUserData();
+    if (!data) return;
+    // Restore settings/messages if present (do not overwrite api key with empty)
+    if (data.settings && typeof data.settings === 'object') {
+      const cur = Store.getSettings();
+      Store.updateSettings({ ...data.settings, apiKey: data.settings.apiKey || cur.apiKey });
+    }
+    if (Array.isArray(data.sessions) && data.sessions.length) {
+      localStorage.setItem('jarvis_agent_v2_sessions', JSON.stringify(data.sessions));
+    }
+    if (data.activeSessionId) localStorage.setItem('jarvis_agent_v2_activeSessionId', JSON.stringify(data.activeSessionId));
+    if (Array.isArray(data.memories)) localStorage.setItem('jarvis_agent_v2_memories', JSON.stringify(data.memories));
+    if (Array.isArray(data.tasks)) localStorage.setItem('jarvis_agent_v2_tasks', JSON.stringify(data.tasks));
+  } catch (e) {
+    console.warn('cloud load failed', e);
+  }
+}
+let cloudSaveTimer = null;
+function scheduleCloudSave() {
+  if (!Auth.currentUser()) return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(async () => {
+    try {
+      const sessions = JSON.parse(localStorage.getItem('jarvis_agent_v2_sessions') || '[]');
+      const activeSessionId = JSON.parse(localStorage.getItem('jarvis_agent_v2_activeSessionId') || 'null');
+      const memories = JSON.parse(localStorage.getItem('jarvis_agent_v2_memories') || '[]');
+      const tasks = JSON.parse(localStorage.getItem('jarvis_agent_v2_tasks') || '[]');
+      await Auth.saveUserData({ settings: Store.getSettings(), sessions, activeSessionId, memories, tasks });
+    } catch (e) { console.warn('cloud save failed', e); }
+  }, 1500);
+}
+
+async function handleAuthSubmit() {
+  const identifier = $('authId').value.trim();
+  const password = $('authPass').value;
+  try {
+    $('btnAuthSubmit').disabled = true;
+    setAuthMsg(authMode === 'login' ? 'Logging in...' : 'Creating account...', true);
+    if (authMode === 'login') await Auth.signIn({ method: authMethod, identifier, password });
+    else await Auth.signUp({ method: authMethod, identifier, password });
+    // onAuthStateChanged will handle success
+  } catch (e) {
+    const msg = String(e?.message || e || 'Login failed').replace('Firebase: ', '').replace(/\(auth\/.*\)\.?/, '').trim();
+    setAuthMsg(msg || 'Login failed.');
+  } finally {
+    $('btnAuthSubmit').disabled = false;
+  }
+}
+
+async function startAfterAuth() {
+  hideAuth();
+  // continue normal startup (boot/lock/main)
+  bootApp();
+}
+
+function initAuthUI() {
+  document.querySelectorAll('[data-auth-tab]').forEach(b => b.addEventListener('click', () => { authMethod = b.dataset.authTab; updateAuthUI(); }));
+  $('btnAuthToggle')?.addEventListener('click', () => { authMode = authMode === 'login' ? 'signup' : 'login'; updateAuthUI(); });
+  $('btnAuthSubmit')?.addEventListener('click', handleAuthSubmit);
+  $('authPass')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAuthSubmit(); });
+  updateAuthUI();
+}
+
 function init() {
   HUD.initLayoutScaling();
   HUD.initRain($('rainCanvas'));
@@ -1197,6 +1292,11 @@ function init() {
       setChatStatus(Store.getSettings().apiKey ? 'ready' : 'unavailable');
     }
   };
+  GeminiTTS.onError = (err) => {
+    const msg = friendlyApiError(err);
+    HUD.log('[ERR TTS] ' + msg, 'err');
+    toast(msg, 7000);
+  };
 
   Store.subscribe((topic) => {
     if (topic === 'settings') {
@@ -1211,6 +1311,9 @@ function init() {
       if ($('drawerView').classList.contains('open')) renderDrawer();
     } else if (topic === 'memories' || topic === 'sessions') {
       if ($('drawerView').classList.contains('open')) renderDrawer();
+    }
+    if (topic === 'settings' || topic === 'sessions' || topic === 'memories' || topic === 'tasks') {
+      scheduleCloudSave();
     }
   });
 
@@ -1362,6 +1465,7 @@ function init() {
     if (btn.dataset.act === 'speak') {
       // Do not stop the current playback: clicking SPEAK must not cancel
       // the speech that is already playing/queued.
+      AudioEngine.unlock();
       GeminiTTS.enqueue(msg.text);
     } else if (btn.dataset.act === 'retry') {
       const msgs = Store.getActiveSession().messages;
@@ -1370,6 +1474,11 @@ function init() {
     }
   });
 
+
+  // PWA install/offline support
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
 
   // Drawer tabs & actions
   $('btnDrawerClose')?.addEventListener('click', () => closePane('drawerView'));
@@ -1540,13 +1649,71 @@ function init() {
   });
 
   $('settingsBody')?.addEventListener('change', (e) => {
-    if (e.target.id === 'setVoice') Store.updateSettings({ ttsVoice: e.target.value });
+    if (e.target.id === 'setVoice') {
+      const v = e.target.value;
+      if (v === 'JARVIS') {
+        Store.updateSettings({ voicePersona: 'jarvis', ttsVoice: 'Charon' });
+        toast('JARVIS (Male) voice selected.');
+      } else if (v === 'MYRAA') {
+        Store.updateSettings({ voicePersona: 'myraa', ttsVoice: 'Kore' });
+        toast('MYRAA (Female) voice selected.');
+      } else {
+        // Raw Gemini voice name
+        const female = ['Kore','Aoede','Zephyr'];
+        Store.updateSettings({ voicePersona: female.includes(v) ? 'myraa' : 'jarvis', ttsVoice: v });
+        toast('Voice selected: ' + v);
+      }
+    }
     if (e.target.id === 'setStt') Store.updateSettings({ sttModel: e.target.value });
   });
 }
 
-if (document.readyState === 'loading') {
-  document.addEventListener('DOMContentLoaded', init);
-} else {
+let _appStarted = false;
+function startAppOnce() {
+  if (_appStarted) return;
+  _appStarted = true;
   init();
+}
+
+async function boot() {
+  initAuthUI();
+  try {
+    const res = await Auth.init();
+    if (!res.configured) {
+      hideAuth();
+      startAppOnce();
+      return;
+    }
+    showAuth();
+    const handleUser = async (user) => {
+      if (user) {
+        setAuthMsg('Loading your account...', true);
+        try { await syncCloudToLocal(); } catch (e) { console.warn(e); }
+        if (!sessionStorage.getItem('jarvis_auth_synced')) {
+          sessionStorage.setItem('jarvis_auth_synced', '1');
+          location.reload();
+          return;
+        }
+        hideAuth();
+        startAppOnce();
+      } else {
+        sessionStorage.removeItem('jarvis_auth_synced');
+        showAuth();
+      }
+    };
+    Auth.onChange(handleUser);
+    // Also handle case where auth state is already known
+    const cu = Auth.currentUser();
+    if (cu) handleUser(cu);
+  } catch (e) {
+    console.warn('Auth init failed', e);
+    hideAuth();
+    startAppOnce();
+  }
+}
+
+if (document.readyState === 'loading') {
+  document.addEventListener('DOMContentLoaded', boot);
+} else {
+  boot();
 }

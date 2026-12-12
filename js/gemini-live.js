@@ -58,12 +58,11 @@ function buildLiveSetup(model, attempt) {
     setup.setup.outputAudioTranscription = code ? { languageCodes: [code] } : {};
     setup.setup.realtimeInputConfig = {
       automaticActivityDetection: {
-        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
-        // Wait a little longer before ending the turn so a short
-        // pause in the middle of a Bangla sentence is not cut off.
+        // LOW start sensitivity ignores distant/background noise better.
+        startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 80,
-        silenceDurationMs: 400,
+        prefixPaddingMs: 120,
+        silenceDurationMs: 500,
       }
     };
   }

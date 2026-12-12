@@ -1,0 +1,17 @@
+{
+  "name": "jarvis-agent",
+  "version": "1.0.0",
+  "private": true,
+  "description": "JARVIS AI Agent web app (APK-ready via Capacitor)",
+  "scripts": {
+    "cap:init": "npx cap init \"JARVIS AI\" com.jarvis.agent --web-dir=.",
+    "cap:add:android": "npx cap add android",
+    "cap:sync": "npx cap sync android",
+    "cap:open": "npx cap open android"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^6.0.0",
+    "@capacitor/core": "^6.0.0",
+    "@capacitor/android": "^6.0.0"
+  }
+}

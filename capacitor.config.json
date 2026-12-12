@@ -1,0 +1,12 @@
+{
+  "appId": "com.jarvis.agent",
+  "appName": "JARVIS AI",
+  "webDir": ".",
+  "server": {
+    "androidScheme": "https"
+  },
+  "android": {
+    "allowMixedContent": true,
+    "backgroundColor": "#02060d"
+  }
+}

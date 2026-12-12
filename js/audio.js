@@ -9,6 +9,7 @@
 let playCtx = null;
 let nextPlayTime = 0;
 let activeSources = new Set();
+let pendingDecodes = 0;
 let outAnalyser = null;
 let outData = null;
 
@@ -132,6 +133,59 @@ function encodeWav16k(int16Samples) {
   return new Uint8Array(buf);
 }
 
+function manualDecodeWav(bytes) {
+  const ctx = ensurePlayContext();
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (dv.byteLength < 44) return null;
+  // Parse fmt chunk
+  let offset = 12;
+  let audioFormat = 1;
+  let numChannels = 1;
+  let sampleRate = 24000;
+  let bitsPerSample = 16;
+  let dataOffset = -1;
+  let dataSize = 0;
+  while (offset + 8 <= dv.byteLength) {
+    const id = String.fromCharCode(dv.getUint8(offset), dv.getUint8(offset + 1), dv.getUint8(offset + 2), dv.getUint8(offset + 3));
+    const size = dv.getUint32(offset + 4, true);
+    const chunkStart = offset + 8;
+    if (id === 'fmt ') {
+      audioFormat = dv.getUint16(chunkStart, true);
+      numChannels = dv.getUint16(chunkStart + 2, true) || 1;
+      sampleRate = dv.getUint32(chunkStart + 4, true) || 24000;
+      bitsPerSample = dv.getUint16(chunkStart + 14, true) || 16;
+    } else if (id === 'data') {
+      dataOffset = chunkStart;
+      dataSize = size;
+      break;
+    }
+    offset = chunkStart + size + (size % 2);
+  }
+  if (dataOffset < 0 || dataSize <= 0) return null;
+  const bytesPerSample = bitsPerSample / 8;
+  const frameCount = Math.floor(dataSize / (bytesPerSample * numChannels));
+  if (frameCount <= 0) return null;
+  const audioBuf = ctx.createBuffer(numChannels, frameCount, sampleRate);
+  for (let ch = 0; ch < numChannels; ch++) {
+    const channel = audioBuf.getChannelData(ch);
+    for (let i = 0; i < frameCount; i++) {
+      const idx = dataOffset + (i * numChannels + ch) * bytesPerSample;
+      if (idx + bytesPerSample > dv.byteLength) break;
+      if (audioFormat === 1 && bitsPerSample === 16) {
+        channel[i] = dv.getInt16(idx, true) / 32768;
+      } else if (audioFormat === 1 && bitsPerSample === 8) {
+        channel[i] = (dv.getUint8(idx) - 128) / 128;
+      } else if (audioFormat === 3 && bitsPerSample === 32) {
+        channel[i] = dv.getFloat32(idx, true);
+      } else {
+        // best-effort 16-bit
+        channel[i] = dv.getInt16(idx, true) / 32768;
+      }
+    }
+  }
+  return audioBuf;
+}
+
 const WORKLET_CODE = `
 class JarvisMicProcessor extends AudioWorkletProcessor {
   constructor() {
@@ -167,7 +221,7 @@ export const AudioEngine = {
   },
 
   isPlaying() {
-    return activeSources.size > 0;
+    return activeSources.size > 0 || pendingDecodes > 0;
   },
 
   onPlaybackIdle(fn) {
@@ -179,48 +233,73 @@ export const AudioEngine = {
     if (!b64) return;
     const ctx = ensurePlayContext();
     const bytes = base64ToBytes(b64);
+    if (!bytes.byteLength) return;
+
+    // Gemini TTS may return WAV (RIFF) or raw 16-bit PCM. Detect WAV.
+    const isWav = bytes.length > 12 &&
+      bytes[0] === 82 && bytes[1] === 73 && bytes[2] === 70 && bytes[3] === 70 && // RIFF
+      bytes[8] === 87 && bytes[9] === 65 && bytes[10] === 86 && bytes[11] === 69;  // WAVE
+
+    const scheduleBuffer = (audioBuf) => {
+      if (!audioBuf || !audioBuf.duration) return;
+      const src = ctx.createBufferSource();
+      src.buffer = audioBuf;
+      const gain = ctx.createGain();
+      src.connect(gain);
+      gain.connect(outAnalyser);
+
+      const now = ctx.currentTime;
+      if (nextPlayTime < now + 0.02) {
+        nextPlayTime = now + 0.06;
+      }
+      const startAt = nextPlayTime;
+      const endAt = startAt + audioBuf.duration;
+      const fade = Math.min(0.03, audioBuf.duration / 4);
+      gain.gain.setValueAtTime(0.0001, startAt);
+      gain.gain.linearRampToValueAtTime(1, startAt + fade);
+      gain.gain.setValueAtTime(1, Math.max(startAt + fade, endAt - fade));
+      gain.gain.linearRampToValueAtTime(0.0001, endAt);
+      nextPlayTime = endAt;
+
+      activeSources.add(src);
+      src.onended = () => {
+        activeSources.delete(src);
+        if (activeSources.size === 0) {
+          try { nextPlayTime = (playCtx ? playCtx.currentTime : 0); } catch {}
+          onIdleCallbacks.forEach(fn => { try { fn(); } catch { /* ignore */ } });
+        }
+      };
+      src.start(startAt);
+      try { src.stop(endAt + 0.04); } catch { /* ignore */ }
+    };
+
+    if (isWav) {
+      // Decode WAV/encoded audio properly (async).
+      const copy = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
+      pendingDecodes++;
+      const done = () => { pendingDecodes = Math.max(0, pendingDecodes - 1); if (activeSources.size === 0 && pendingDecodes === 0) { try { nextPlayTime = (playCtx ? playCtx.currentTime : 0); } catch {} onIdleCallbacks.forEach(fn => { try { fn(); } catch { /* ignore */ } }); } };
+      const p = ctx.decodeAudioData(copy);
+      p.then((buf) => { scheduleBuffer(buf); done(); }).catch(() => {
+        // Fallback: try to parse WAV PCM manually
+        try {
+          const buf = manualDecodeWav(bytes);
+          if (buf) scheduleBuffer(buf);
+        } catch {}
+        done();
+      });
+      return;
+    }
+
+    // Raw 16-bit LE PCM
     const sampleCount = Math.floor(bytes.byteLength / 2);
     if (!sampleCount) return;
-
     const view = new DataView(bytes.buffer, bytes.byteOffset, sampleCount * 2);
     const audioBuf = ctx.createBuffer(1, sampleCount, sampleRate);
     const channel = audioBuf.getChannelData(0);
     for (let i = 0; i < sampleCount; i++) {
       channel[i] = view.getInt16(i * 2, true) / 32768;
     }
-
-    const src = ctx.createBufferSource();
-    src.buffer = audioBuf;
-    const gain = ctx.createGain();
-    src.connect(gain);
-    gain.connect(outAnalyser);
-
-    const now = ctx.currentTime;
-    if (nextPlayTime < now + 0.02) {
-      nextPlayTime = now + 0.06;
-    }
-    const startAt = nextPlayTime;
-    const endAt = startAt + audioBuf.duration;
-    const fade = Math.min(0.03, audioBuf.duration / 4);
-    gain.gain.setValueAtTime(0.0001, startAt);
-    gain.gain.linearRampToValueAtTime(1, startAt + fade);
-    gain.gain.setValueAtTime(1, Math.max(startAt + fade, endAt - fade));
-    gain.gain.linearRampToValueAtTime(0.0001, endAt);
-    nextPlayTime = endAt;
-
-    activeSources.add(src);
-    src.onended = () => {
-      activeSources.delete(src);
-      if (activeSources.size === 0) {
-        // Reset schedule so next utterance starts cleanly (no stale gap).
-        try { nextPlayTime = (playCtx ? playCtx.currentTime : 0); } catch {}
-        onIdleCallbacks.forEach(fn => {
-          try { fn(); } catch { /* ignore */ }
-        });
-      }
-    };
-    src.start(startAt);
-    try { src.stop(endAt + 0.04); } catch { /* ignore */ }
+    scheduleBuffer(audioBuf);
   },
 
   interruptPlayback() {

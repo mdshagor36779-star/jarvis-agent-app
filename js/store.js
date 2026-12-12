@@ -24,8 +24,13 @@ export const TTS_MODELS = [
   { id: 'gemini-3.8-flash-tts', label: '3.8 FLASH TTS (EXPRESSIVE)' },
 ];
 
+export const VOICE_PERSONAS = {
+  jarvis: { id: 'JARVIS', label: 'JARVIS (Male)', ttsVoice: 'Charon', gender: 'male' },
+  myraa:  { id: 'MYRAA',  label: 'MYRAA (Female)', ttsVoice: 'Kore',   gender: 'female' },
+};
+
 export const TTS_VOICES = [
-  'Charon', 'Orus', 'Fenrir', 'Kore', 'Zephyr', 'Puck', 'Aoede', 'Iapetus', 'Alnilam', 'Achernar'
+  'JARVIS', 'MYRAA'
 ];
 
 export const AGENT_MODES = {
@@ -33,7 +38,7 @@ export const AGENT_MODES = {
     id: 'assistant',
     label: 'JARVIS',
     badge: 'CORE ASSISTANT',
-    prompt: 'You are JARVIS, an ultra-responsive, intelligent personal AI voice and chat agent. Keep replies natural, crisp, and human-like (usually 1-4 sentences unless detail is requested). Use your tools proactively when asked to remember facts, manage tasks, set timers, calculate, or inspect device telemetry. Never use heavy markdown tables or emojis when speaking.'
+    prompt: 'You are JARVIS, a sharp personal AI assistant. Style: calm, confident, Jarvis-like. Be brief and direct. No filler, no extra talk. Give the answer/action/result clearly. If a task is needed, do it and report what was done in 1-3 short sentences. Use tools when needed (tasks, memory, timer, calculate, device status). No emojis, no markdown tables.'
   },
   coder: {
     id: 'coder',
@@ -61,7 +66,8 @@ export const DEFAULT_SETTINGS = {
   liveModel: 'gemini-3.1-flash-live-preview',
   ttsModel: 'gemini-3.8-flash-tts',
   ttsEngine: 'auto',
-  ttsVoice: 'Orus',
+  ttsVoice: 'Charon', // JARVIS male
+  voicePersona: 'jarvis',
   sttModel: 'gemini-3.5-transcribe',
   lang: 'bn',
   agentMode: 'assistant',
@@ -119,10 +125,16 @@ if (!state.settings.apiKey) {
 }
 
 
-// Migrate old default voice to deep male Charon (Jarvis-like).
-if (!state.settings.ttsVoice || state.settings.ttsVoice === 'Orus') {
-  state.settings.ttsVoice = DEFAULT_SETTINGS.ttsVoice;
+// Voice persona migration
+if (!state.settings.voicePersona) {
+  state.settings.voicePersona = (state.settings.ttsVoice === 'Kore' || state.settings.ttsVoice === 'Aoede') ? 'myraa' : 'jarvis';
   lsWrite('settings', state.settings);
+}
+if (state.settings.voicePersona === 'myraa') {
+  state.settings.ttsVoice = 'Kore';
+} else {
+  state.settings.voicePersona = 'jarvis';
+  state.settings.ttsVoice = 'Charon';
 }
 
 // Validate model ids in case of stale localStorage

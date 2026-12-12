@@ -14,6 +14,37 @@
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
 
+  <!-- ===== 0. AUTH / LOGIN ===== -->
+  <div id="authHost" hidden>
+    <div id="authScr" class="overlay-screen" role="dialog" aria-label="Login">
+      <i class="corner tl"></i><i class="corner tr"></i><i class="corner bl"></i><i class="corner br"></i>
+      <div class="auth-wrap">
+        <div class="top-label">JARVIS ACCESS</div>
+        <h1 class="auth-title">LOGIN</h1>
+        <p class="auth-sub" id="authSub">Login to continue</p>
+
+        <div class="auth-tabs">
+          <button type="button" class="auth-tab active" data-auth-tab="gmail">GMAIL</button>
+          <button type="button" class="auth-tab" data-auth-tab="phone">NUMBER</button>
+        </div>
+
+        <label class="auth-label" id="authIdLabel" for="authId">Gmail</label>
+        <input class="auth-in" id="authId" type="email" autocomplete="username" placeholder="example@gmail.com">
+
+        <label class="auth-label" for="authPass">Password</label>
+        <input class="auth-in" id="authPass" type="password" autocomplete="current-password" placeholder="Password">
+
+        <div id="authMsg" class="auth-msg" aria-live="polite"></div>
+
+        <div class="auth-actions">
+          <button type="button" class="pill-btn primary auth-main" id="btnAuthSubmit">LOGIN</button>
+          <button type="button" class="pill-btn auth-main" id="btnAuthToggle">CREATE ACCOUNT</button>
+        </div>
+        <p class="auth-note">Your data will be saved to your account (cloud), not on this mobile.</p>
+      </div>
+    </div>
+  </div>
+
   <!-- ===== 1. BOOT INTRO OVERLAY ===== -->
   <div id="introHost">
     <div id="boot" class="overlay-screen" role="status" aria-label="Jarvis booting">

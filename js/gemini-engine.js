@@ -38,7 +38,7 @@ function connectTimeoutFor(model) {
   return FREE_TIER_MODELS.includes(model) ? REQUEST_TIMEOUT_MS : 8000;
 }
 
-let useGenerateContentFallback = false;
+let useGenerateContentFallback = true; // faster, more reliable for chat
 // Some free-tier keys have no quota at all for Google Search grounding
 // ("limit: 0"), and every grounded request fails with 429 even though the same
 // model answers fine without tools. Remember that for the session.
@@ -184,15 +184,27 @@ function buildSystemInstruction() {
 
   const mems = Store.getMemories();
   const memBlock = mems.length
-    ? '\nPersistent User Memory:\n' + mems.slice(0, 15).map(m => `- ${m.key}: ${m.value}`).join('\n')
+    ? '\nMemory:\n' + mems.slice(0, 10).map(m => `- ${m.key}: ${m.value}`).join('\n')
     : '';
 
   const openTasks = Store.getTasks().filter(t => !t.done);
   const taskBlock = openTasks.length
-    ? '\nCurrent Open Tasks:\n' + openTasks.slice(0, 8).map(t => `- [${t.priority}] ${t.title}`).join('\n')
+    ? '\nOpen tasks:\n' + openTasks.slice(0, 6).map(t => `- [${t.priority}] ${t.title}`).join('\n')
     : '';
 
-  return `${mode.prompt}\n${langRule}\nCurrent local date and time: ${new Date().toString()}.${memBlock}${taskBlock}`;
+  const persona = (s.voicePersona || 'jarvis').toLowerCase();
+  const who = persona === 'myraa'
+    ? 'You are MYRAA, a fast personal AI assistant.'
+    : 'You are JARVIS, a fast personal AI assistant.';
+  const style = persona === 'myraa'
+    ? 'Style: friendly, clear, confident, short. No filler. Never skip important work details, results, or next steps.'
+    : 'Style: short, direct, calm, confident. No filler, no long intro. Never skip important work details, results, or next steps.';
+
+  return `${who} ${langRule}
+${style}
+If a tool/action is needed, do it and report the result briefly.
+${mode.prompt}
+Time: ${new Date().toLocaleString()}.${memBlock}${taskBlock}`;
 }
 
 export function cleanForSpeech(text) {
@@ -323,7 +335,7 @@ async function parseSseStream(response, onEvent) {
     try {
       // A paid model on a free key can accept the request and send nothing.
       // The first chunk gets a tighter deadline than the gaps inside a reply.
-      chunk = await readWithIdle(reader, gotChunk ? 22000 : 10000);
+      chunk = await readWithIdle(reader, gotChunk ? 15000 : 6000);
     } catch (err) {
       try { reader.cancel(); } catch { /* ignore */ }
       throw err;
@@ -394,6 +406,7 @@ class StreamingTtsManager {
     this.running = false;
     this.ctrl = null;
     this.onStateChange = null;
+    this.onError = null;
   }
 
   stop() {
@@ -439,32 +452,66 @@ class StreamingTtsManager {
         }
         if (!this.queue.length || this.epoch !== myEpoch) break;
       }
-      const sentence = this.queue.shift();
+
       // Fast path: browser speechSynthesis (instant, no network).
       if (preferBrowser && hasBrowserTts) {
+        const sentence = this.queue.shift();
         try { await this._browserSpeakAsync(sentence); continue; } catch {}
       }
-      // Gemini TTS path (needs API key).
+
+      // Gemini TTS: batch queued text into ONE request to avoid long sequential delays.
+      let text = this.queue.shift() || '';
+      // Only wait briefly for more chunks if text looks incomplete/short.
+      const trimmed = text.trim();
+      const looksComplete = /[.!?\u0964]["')\]]?\s*$/.test(trimmed) && trimmed.length >= 6;
+      if (!looksComplete && trimmed.length < 60) {
+        const batchEnd = Date.now() + 80;
+        while (this.epoch === myEpoch && Date.now() < batchEnd) {
+          if (this.queue.length) {
+            const next = this.queue.shift();
+            if ((text + ' ' + next).length <= 600) { text = (text + ' ' + next).trim(); continue; }
+            this.queue.unshift(next); break;
+          }
+          await new Promise(r => setTimeout(r, 30));
+        }
+      } else {
+        // Grab any already-queued chunks immediately (no wait).
+        while (this.queue.length) {
+          const next = this.queue.shift();
+          if ((text + ' ' + next).length <= 600) { text = (text + ' ' + next).trim(); }
+          else { this.queue.unshift(next); break; }
+        }
+      }
+
       let played = false;
-      if (key) {
+      let lastErr = null;
+      if (key && text.trim()) {
         for (let attempt = 0; attempt < 2 && !played && this.epoch === myEpoch; attempt++) {
           try {
-            await this._streamSentence(sentence, s, key, myEpoch);
+            await this._streamSentence(text.trim(), s, key, myEpoch);
             played = true;
           } catch (err) {
+            lastErr = err;
             if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+            // Don't retry on quota/rate limit — it won't recover in 250ms.
+            if (err?.status === 429) break;
             if (attempt === 0) await new Promise(r => setTimeout(r, 250));
           }
         }
       }
       if (played) continue;
-      // Fallback to browser only if it actually exists.
-      if (hasBrowserTts) {
-        try { await this._browserSpeakAsync(sentence); } catch {}
+      if (hasBrowserTts && text.trim()) {
+        try { await this._browserSpeakAsync(text.trim()); continue; } catch {}
       }
-      // If no TTS available at all, skip silently (text is already shown).
+      if (lastErr && this.epoch === myEpoch && this.onError) {
+        try { this.onError(lastErr); } catch {}
+      }
+      // If quota/rate-limited, stop trying remaining chunks (they will fail too).
+      if (lastErr?.status === 429) {
+        this.queue = [];
+        break;
+      }
     }
-
     if (this.epoch === myEpoch) {
       // Wait for queued PCM audio to actually finish before reporting idle.
       const waitEnd = Date.now() + 30000;
@@ -483,15 +530,18 @@ class StreamingTtsManager {
 
   async _streamSentence(text, settings, key, myEpoch) {
     this.ctrl = new AbortController();
-    const preferred = settings.ttsModel || 'gemini-3.8-flash-lite-tts';
+    const preferred = settings.ttsModel || 'gemini-3.8-flash-tts';
     const voice = settings.ttsVoice || 'Charon';
-    // Fallback list: some keys have quota 0 on lite-tts but allow others.
-    const candidates = [preferred, 'gemini-3.8-flash-tts', 'gemini-2.5-flash-preview-tts', 'gemini-2.5-pro-preview-tts']
+    // Fallback list: avoid preview models that hang on some keys.
+    const candidates = [preferred, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
       .filter((v, i, a) => v && a.indexOf(v) === i);
 
     let lastErr = null;
+    const started = Date.now();
     for (const ttsModel of candidates) {
       if (this.epoch !== myEpoch) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
+      if (Date.now() - started > 15000) break; // total budget per sentence
+
       // Try GenerateContent TTS first (single response, reliable).
       try {
         const gcRes = await postGenerateContent(ttsModel, {
@@ -500,7 +550,7 @@ class StreamingTtsManager {
             responseModalities: ['AUDIO'],
             speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } } },
           }
-        }, key, false, this.ctrl.signal, 20000);
+        }, key, false, this.ctrl.signal, 12000);
 
         const gcData = await gcRes.json();
         const parts = gcData?.candidates?.[0]?.content?.parts || [];
@@ -519,63 +569,11 @@ class StreamingTtsManager {
       } catch (err) {
         lastErr = err;
         if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
-        // try next model on quota/404/5xx
-        if (![429, 404, 400, 403, 500, 503].includes(err?.status) && err?.name !== 'TimeoutError') {
-          // still try interactions below before giving up on this model
-        } else {
+        // try next model on quota/404/timeout/5xx
+        if ([429, 404, 400, 403, 500, 503].includes(err?.status) || err?.name === 'TimeoutError') {
           continue;
         }
-      }
-
-      // Interactions TTS fallback (streaming) for this model.
-      try {
-        const body = {
-          model: ttsModel,
-          input: [{
-            type: 'user_input',
-            content: [{
-              type: 'text',
-              text,
-              annotations: [{
-                type: 'speech_metadata',
-                style: 'deep, calm, confident, clear male JARVIS-like assistant voice. natural pace, no robotic tone.',
-              }]
-            }]
-          }],
-          response_format: { type: 'audio' },
-          generation_config: {
-            speech_config: [{ voice }]
-          },
-          stream: true,
-        };
-
-        const res = await postInteraction(body, key, this.ctrl.signal, 20000);
-        let gotAudio = false;
-        await parseSseStream(res, (evt) => {
-          if (this.epoch !== myEpoch) return;
-          if (evt.event_type === 'step.delta' && evt.delta?.type === 'audio' && evt.delta?.data) {
-            gotAudio = true;
-            AudioEngine.enqueuePcmBase64(evt.delta.data, 24000);
-          } else if (evt.event_type === 'interaction.completed' && evt.interaction?.steps && !gotAudio) {
-            for (const st of evt.interaction.steps) {
-              if (st.type === 'model_output' && Array.isArray(st.content)) {
-                for (const c of st.content) {
-                  if (c.type === 'audio' && c.data) {
-                    gotAudio = true;
-                    AudioEngine.enqueuePcmBase64(c.data, 24000);
-                  }
-                }
-              }
-            }
-          }
-        });
-        if (gotAudio) {
-          if (ttsModel !== preferred) { try { Store.updateSettings({ ttsModel }); } catch {} }
-          return;
-        }
-      } catch (err) {
-        lastErr = err;
-        if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
+        // other errors: still try next candidate
         continue;
       }
     }
@@ -587,17 +585,33 @@ class StreamingTtsManager {
     try {
       const synth = window.speechSynthesis;
       if (!synth) return null;
-      let voices = synth.getVoices() || [];
+      const voices = synth.getVoices() || [];
       if (!voices.length) return null;
       const wantBangla = /^bn/i.test(lang);
       const langPrefix = wantBangla ? 'bn' : 'en';
       const pool = voices.filter(v => (v.lang || '').toLowerCase().startsWith(langPrefix));
       const anyPool = pool.length ? pool : voices;
-      const maleHints = /male|daniel|alex|fred|jorge|tom|david|mark|james|rishi|google uk english male|microsoft david|microsoft mark|hemant|prabhat/i;
-      const femaleHints = /female|samantha|karen|victoria|zira|susan|hazel|google uk english female|microsoft zira|kalpana|swara/i;
-      const male = anyPool.find(v => maleHints.test((v.name || '') + ' ' + (v.voiceURI || '')) && !femaleHints.test((v.name || '')));
+      const nameOf = (v) => ((v.name || '') + ' ' + (v.voiceURI || '')).toLowerCase();
+      const isMale = (v) => /male|daniel|alex|fred|jorge|tom|david|mark|james|rishi|george|arthur|ryan|liam|christopher|eric|guy|roger|hemant|prabhat|sajid|bangladesh male|google uk english male|microsoft david|microsoft mark/.test(nameOf(v));
+      const isFemale = (v) => /female|samantha|karen|victoria|zira|susan|hazel|tessa|moira|fiona|veena|nicky|serena|kate|jenny|aria|sonia|natasha|kalpana|swara|google uk english female|microsoft zira/.test(nameOf(v));
+      const persona = (Store.getSettings().voicePersona || 'jarvis').toLowerCase();
+      const wantFemale = persona === 'myraa';
+
+      if (wantFemale) {
+        const female = anyPool.find(v => isFemale(v) && !isMale(v));
+        if (female) return female;
+        const googleFemale = anyPool.find(v => /google/i.test(nameOf(v)) && !isMale(v));
+        if (googleFemale) return googleFemale;
+        const notMale = anyPool.find(v => !isMale(v));
+        return notMale || anyPool[0] || null;
+      }
+
+      // JARVIS male
+      const male = anyPool.find(v => isMale(v) && !isFemale(v));
       if (male) return male;
-      const notFemale = anyPool.find(v => !femaleHints.test((v.name || '') + ' ' + (v.voiceURI || '')));
+      const googleNotFemale = anyPool.find(v => /google/i.test(nameOf(v)) && !isFemale(v));
+      if (googleNotFemale) return googleNotFemale;
+      const notFemale = anyPool.find(v => !isFemale(v));
       return notFemale || anyPool[0] || null;
     } catch { return null; }
   }
@@ -619,8 +633,14 @@ class StreamingTtsManager {
         u.lang = isBn ? 'bn-IN' : 'en-US';
         const v = this._pickBrowserVoice(u.lang);
         if (v) u.voice = v;
-        u.rate = 1.02;
-        u.pitch = 0.82; // deeper, more Jarvis-like
+        const persona = (Store.getSettings().voicePersona || 'jarvis').toLowerCase();
+        if (persona === 'myraa') {
+          u.rate = 1.0;
+          u.pitch = 1.05;
+        } else {
+          u.rate = 0.95;
+          u.pitch = 0.72; // deeper, Jarvis-like
+        }
         u.volume = 1;
         let done = false;
         const finish = () => { if (done) return; done = true; resolve(); };
@@ -706,7 +726,7 @@ async function runGenerateContentTurn(userText, hooks, settings, key, speakState
   const session = Store.getActiveSession();
   const history = (session.messages || [])
     .filter(m => (m.role === 'user' || m.role === 'assistant') && m.text && m.text !== '…')
-    .slice(-14)
+    .slice(-8)
     .map(m => ({
       role: m.role === 'user' ? 'user' : 'model',
       parts: [{ text: m.text }]
@@ -724,7 +744,7 @@ async function runGenerateContentTurn(userText, hooks, settings, key, speakState
       systemInstruction: { parts: [{ text: buildSystemInstruction() }] },
       contents: history,
       tools: getGenerateContentTools(includeSearch),
-      generationConfig: { maxOutputTokens: 8192 },
+      generationConfig: { maxOutputTokens: 1024, temperature: 0.7 },
     };
 
     let res;
