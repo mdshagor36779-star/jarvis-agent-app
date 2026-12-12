@@ -3,15 +3,16 @@
  */
 
 import {
-  Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, TTS_VOICES, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-12-7';
-import { AudioEngine } from './audio.js?v=2026-12-12-7';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-7';
+  Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
+} from './store.js?v=2026-12-12-8';
+import { AudioEngine } from './audio.js?v=2026-12-12-8';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-8';
+import { LiveTts } from './live-tts.js?v=2026-12-12-8';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-12-7';
-import { HUD } from './hud.js?v=2026-12-12-7';
-import { Auth } from './auth.js?v=2026-12-12-7';
+} from './gemini-engine.js?v=2026-12-12-8';
+import { HUD } from './hud.js?v=2026-12-12-8';
+import { Auth } from './auth.js?v=2026-12-12-8';
 
 const $ = (id) => document.getElementById(id);
 
@@ -789,25 +790,111 @@ function paintApiStatus() {
   }
 }
 
-async function pasteApiKey() {
-  const inp = $('setApiKey');
-  let text = '';
+// Read the clipboard through every API the app may run under: Capacitor on
+// Android, the async Clipboard API on HTTPS, and the legacy paste command.
+async function readClipboardText() {
+  // 1) Capacitor native clipboard (APK build)
   try {
-    if (!navigator.clipboard || !navigator.clipboard.readText) throw new Error('clipboard unavailable');
-    text = await navigator.clipboard.readText();
-  } catch {
-    inp?.focus();
-    toast('Could not read the clipboard. Long-press the API key box and tap Paste.', 6500);
-    return;
-  }
-  const key = cleanApiKey(text);
-  if (!key) {
-    toast('Clipboard is empty. Copy a key first.', 5000);
-    return;
-  }
+    const plugin = window.Capacitor?.Plugins?.Clipboard;
+    if (plugin && typeof plugin.read === 'function') {
+      const res = await plugin.read();
+      if (res?.value) return res.value;
+    }
+  } catch { /* try next */ }
+
+  // 2) Async Clipboard API (needs HTTPS + permission)
+  try {
+    if (navigator.clipboard && navigator.clipboard.readText) {
+      const text = await Promise.race([
+        navigator.clipboard.readText(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 1800)),
+      ]);
+      if (text) return text;
+    }
+  } catch { /* try next */ }
+
+  // 3) Legacy execCommand('paste') into a temporary focused textarea
+  try {
+    const ta = document.createElement('textarea');
+    ta.value = '';
+    ta.setAttribute('readonly', '');
+    ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    let pasted = '';
+    const onPaste = (e) => {
+      pasted = e.clipboardData?.getData('text') || '';
+      e.preventDefault();
+    };
+    ta.addEventListener('paste', onPaste);
+    let ok = false;
+    try { ok = document.execCommand('paste'); } catch { ok = false; }
+    ta.removeEventListener('paste', onPaste);
+    const value = pasted || ta.value;
+    document.body.removeChild(ta);
+    if (ok && value) return value;
+  } catch { /* fall through */ }
+
+  return '';
+}
+
+function fillApiKey(raw) {
+  const key = cleanApiKey(raw || '');
+  const inp = $('setApiKey');
+  if (!key) return false;
   if (inp) inp.value = key;
   apiKeyDraft = key;
-  toast('Key pasted from clipboard — tap SAVE.', 5000);
+  return true;
+}
+
+// Guaranteed path: a plain textarea where the normal long-press → Paste works
+// even when the app is not allowed to read the clipboard itself.
+function openKeyPasteSheet(prefill = '') {
+  let sheet = $('keyPasteSheet');
+  if (sheet) sheet.remove();
+  sheet = document.createElement('div');
+  sheet.id = 'keyPasteSheet';
+  sheet.className = 'paste-sheet';
+  sheet.innerHTML = `
+    <div class="paste-card" role="dialog" aria-modal="true" aria-label="Paste API key">
+      <b>Paste your Gemini API key</b>
+      <small>Long-press the box below and choose <b>Paste</b>.</small>
+      <textarea id="keyPasteArea" rows="3" spellcheck="false" autocapitalize="off" autocomplete="off" placeholder="AIza..."></textarea>
+      <div class="paste-actions">
+        <button class="pill-btn" id="keyPasteCancel" type="button">CANCEL</button>
+        <button class="pill-btn primary" id="keyPasteUse" type="button">USE KEY</button>
+      </div>
+    </div>`;
+  document.body.appendChild(sheet);
+  const area = $('keyPasteArea');
+  if (area) {
+    area.value = prefill || '';
+    setTimeout(() => { try { area.focus(); } catch {} }, 60);
+  }
+  const close = () => { try { sheet.remove(); } catch {} };
+  $('keyPasteCancel')?.addEventListener('click', close);
+  sheet.addEventListener('click', (e) => { if (e.target === sheet) close(); });
+  $('keyPasteUse')?.addEventListener('click', () => {
+    const raw = area?.value || '';
+    if (fillApiKey(raw)) {
+      close();
+      toast('Key pasted — tap SAVE.', 5000);
+    } else {
+      toast('That does not look like an API key. Copy it again.', 6500);
+    }
+  });
+}
+
+async function pasteApiKey() {
+  const text = await readClipboardText();
+  if (fillApiKey(text)) {
+    toast('Key pasted from clipboard — tap SAVE.', 5000);
+    return;
+  }
+  // Could not read the clipboard: open a plain paste box (always works).
+  openKeyPasteSheet(text || '');
+  toast('Clipboard blocked — long-press in the box and choose Paste.', 7000);
 }
 
 async function runApiTest() {
@@ -860,12 +947,7 @@ function renderSettings() {
     `<button type="button" data-lang="${k}" aria-pressed="${s.lang === k}">${lbl}</button>`
   ).join('');
 
-  const selectedVoice = (s.voicePersona === 'myraa') ? 'MYRAA' : (s.voicePersona === 'jarvis' ? 'JARVIS' : (s.ttsVoice || 'JARVIS'));
-  const voiceOptions = TTS_VOICES.map(v => {
-    const label = v === 'JARVIS' ? 'JARVIS (Male)' : v === 'MYRAA' ? 'MYRAA (Female)' : v;
-    const sel = (selectedVoice === v) ? 'selected' : '';
-    return `<option value="${v}" ${sel}>${label}</option>`;
-  }).join('');
+  const selectedVoice = (s.voicePersona === 'myraa') ? 'MYRAA' : 'JARVIS';
 
   const coreDesc = (CORE_MODELS.find(m => m.id === s.coreModel) || {}).desc || '';
 
@@ -939,12 +1021,15 @@ function renderSettings() {
           <div class="seg">${liveBtns}</div>
         </div>
         <div class="sr wrap">
-          <div><b>Gemini TTS Model (Chat Voice)</b><small>${escapeHtml(s.ttsModel)}</small></div>
+          <div><b>Chat Voice Engine</b><small>${escapeHtml(s.ttsModel)}</small></div>
           <div class="seg">${ttsModelBtns}</div>
         </div>
-        <div class="sr">
-          <div><b>Voice Persona</b><small>Used by Gemini Live & TTS</small></div>
-          <select class="sel" id="setVoice">${voiceOptions}</select>
+        <div class="sr wrap">
+          <div><b>Voice</b><small>Same voice for chat replies and realtime calls</small></div>
+          <div class="seg voice-seg">
+            <button type="button" data-voice="JARVIS" aria-pressed="${selectedVoice === 'JARVIS'}">JARVIS (Male)</button>
+            <button type="button" data-voice="MYRAA" aria-pressed="${selectedVoice === 'MYRAA'}">MYRAA (Female)</button>
+          </div>
         </div>
         <div class="sr">
           <div><b>Gemini STT Model</b><small>Speech-to-text for chat mic</small></div>
@@ -964,7 +1049,7 @@ function renderSettings() {
           <div class="seg">${langBtns}</div>
         </div>
         <div class="sr">
-          <div><b>Auto-Speak Chat Replies</b><small>Speak text replies aloud via Gemini TTS</small></div>
+          <div><b>Auto-Speak Chat Replies</b><small>Same voice as realtime · falls back automatically</small></div>
           <button class="tg" role="switch" data-tg="autoSpeak" aria-checked="${!!s.autoSpeak}"></button>
         </div>
         <div class="sr">
@@ -1427,10 +1512,18 @@ function init() {
     }
   };
   GeminiTTS.onError = (err) => {
+    if (err?.status === 429) return; // handled by onQuota (no scary toast)
     const msg = friendlyApiError(err);
     HUD.log('[ERR TTS] ' + msg, 'err');
     toast(msg, 7000);
   };
+  GeminiTTS.onQuota = () => {
+    HUD.log('[SYS] GEMINI TTS QUOTA REACHED — REALTIME VOICE', 'warn');
+    toast('Gemini TTS daily limit reached. Switching to realtime voice.', 6000);
+  };
+  // Chat voice falls back to the realtime voice model (same voice) when the
+  // Gemini TTS endpoint is out of free quota.
+  GeminiTTS.liveSpeak = (text) => LiveTts.speak(text);
 
   Store.subscribe((topic) => {
     if (topic === 'settings') {
@@ -1612,7 +1705,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-12-netonly-7';
+    const SW_BUILD = '2026-12-12-netonly-8';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -1678,6 +1771,19 @@ function init() {
   $('btnSetBack')?.addEventListener('click', () => closePane('setView'));
   $('settingsBody')?.addEventListener('click', async (e) => {
     const t = e.target;
+    const voiceBtn = t.closest('[data-voice]');
+    if (voiceBtn) {
+      const v = voiceBtn.dataset.voice;
+      if (v === 'MYRAA') {
+        Store.updateSettings({ voicePersona: 'myraa', ttsVoice: 'Kore' });
+        toast('MYRAA (Female) voice selected.');
+      } else {
+        Store.updateSettings({ voicePersona: 'jarvis', ttsVoice: 'Charon' });
+        toast('JARVIS (Male) voice selected.');
+      }
+      updateChatHeaderControls();
+      return;
+    }
     if (t.id === 'btnSignOut') {
       if (t.dataset.busy) return;
       t.dataset.busy = '1';

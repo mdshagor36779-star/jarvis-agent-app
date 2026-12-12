@@ -33,6 +33,13 @@ export const TTS_VOICES = [
   'JARVIS', 'MYRAA'
 ];
 
+// One voice for everything: chat TTS and realtime voice both use this name.
+export function resolveVoiceName(settings) {
+  const s = settings || {};
+  if (s.voicePersona === 'myraa') return 'Kore';
+  return 'Charon';
+}
+
 export const AGENT_MODES = {
   assistant: {
     id: 'assistant',
@@ -72,6 +79,11 @@ export const DEFAULT_SETTINGS = {
   lang: 'bn',
   agentMode: 'assistant',
   autoSpeak: true,
+  ttsQuotaUntil: 0,     // Gemini TTS paused until this timestamp (429 protection)
+  ttsUsedDate: '',      // YYYY-MM-DD of the Gemini TTS request counter
+  ttsUsedCount: 0,
+  ttsQuotaDate: '',
+  ttsQuotaHits: 0,
   googleSearch: true,
   lockEnabled: true,
   introEnabled: true,
@@ -253,6 +265,11 @@ export const Store = {
 
   updateSettings(patch) {
     Object.assign(state.settings, patch);
+    // Keep the stored voice name in sync with the persona so chat TTS and the
+    // realtime voice can never drift apart.
+    if (patch && ('voicePersona' in patch || 'ttsVoice' in patch)) {
+      state.settings.ttsVoice = resolveVoiceName(state.settings);
+    }
     saveSettings();
   },
 

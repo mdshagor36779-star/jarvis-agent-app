@@ -3,7 +3,7 @@
 // which made the app show an old screen (no login UI). This version never
 // serves stale files: every request goes to the network, so a deploy is live
 // immediately. The worker still exists so the app stays installable as a PWA.
-const BUILD = 'jarvis-netonly-2026-12-12';
+const BUILD = 'jarvis-netonly-2026-12-12-8';
 
 self.addEventListener('install', () => {
   self.skipWaiting();

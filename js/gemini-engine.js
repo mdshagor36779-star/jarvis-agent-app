@@ -7,9 +7,9 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-12-7';
-import { AudioEngine } from './audio.js?v=2026-12-12-7';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-12-7';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-12-8';
+import { AudioEngine } from './audio.js?v=2026-12-12-8';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-12-8';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -431,6 +431,54 @@ class StreamingTtsManager {
     }
   }
 
+  // Gemini TTS is quota-limited on free keys. Keep a small daily budget and
+  // pause it after a 429 instead of retrying (and erroring) on every sentence.
+  _ttsBudgetLeft(s) {
+    const today = new Date().toISOString().slice(0, 10);
+    if (s.ttsUsedDate !== today) return 12;
+    return Math.max(0, 12 - (Number(s.ttsUsedCount) || 0));
+  }
+
+  _countTtsUse() {
+    const today = new Date().toISOString().slice(0, 10);
+    const s = Store.getSettings();
+    const used = s.ttsUsedDate === today ? (Number(s.ttsUsedCount) || 0) : 0;
+    try { Store.updateSettings({ ttsUsedDate: today, ttsUsedCount: used + 1 }); } catch {}
+  }
+
+  _markQuotaExhausted() {
+    // A 429 can be a per-minute rate limit or the daily quota. Pause Gemini
+    // TTS briefly first; if it happens twice in a day, rest until midnight.
+    const today = new Date().toISOString().slice(0, 10);
+    const s = Store.getSettings();
+    const hits = (s.ttsQuotaDate === today ? (Number(s.ttsQuotaHits) || 0) : 0) + 1;
+    const midnight = new Date();
+    midnight.setHours(24, 0, 0, 0);
+    const until = hits >= 2 ? midnight.getTime() : Date.now() + 15 * 60 * 1000;
+    try { Store.updateSettings({ ttsQuotaUntil: until, ttsQuotaDate: today, ttsQuotaHits: hits }); } catch {}
+  }
+
+  // Merge queued chunks so one Gemini request covers as much text as possible.
+  async _collect(first, myEpoch, maxLen = 1400, waitMs = 160) {
+    let text = (first || '').trim();
+    const end = Date.now() + waitMs;
+    while (this.epoch === myEpoch && Date.now() < end && text.length < maxLen) {
+      if (this.queue.length) {
+        const next = this.queue.shift();
+        if ((text + ' ' + next).length <= maxLen) { text = (text + ' ' + next).trim(); continue; }
+        this.queue.unshift(next);
+        break;
+      }
+      await new Promise(r => setTimeout(r, 40));
+    }
+    while (this.queue.length && text.length < maxLen) {
+      const next = this.queue.shift();
+      if ((text + ' ' + next).length <= maxLen) text = (text + ' ' + next).trim();
+      else { this.queue.unshift(next); break; }
+    }
+    return text;
+  }
+
   async _drain(myEpoch) {
     const s = Store.getSettings();
     const key = cleanApiKey(s.apiKey);
@@ -438,10 +486,14 @@ class StreamingTtsManager {
     if (this.onStateChange) this.onStateChange(true);
     await AudioEngine.unlock();
 
-    // Auto: prefer browser speech for instant voice when available.
-    // Set ttsEngine='gemini' to force Gemini TTS.
+    // Browser speech is instant and free: always use it when available.
+    // ttsEngine='gemini' forces the Gemini voice; anything else prefers device.
     const hasBrowserTts = typeof window !== 'undefined' && !!window.speechSynthesis && !!window.SpeechSynthesisUtterance;
-    const preferBrowser = s.ttsEngine === 'gemini' ? false : (s.ttsEngine === 'browser' || hasBrowserTts);
+    let preferBrowser = s.ttsEngine === 'gemini' ? false : (s.ttsEngine === 'browser' || hasBrowserTts);
+    let geminiBlocked = !key
+      || Date.now() < (Number(s.ttsQuotaUntil) || 0)
+      || this._ttsBudgetLeft(s) <= 0;
+    let liveTtsOk = typeof this.liveSpeak === 'function';
 
     while (this.epoch === myEpoch) {
       if (!this.queue.length) {
@@ -453,63 +505,57 @@ class StreamingTtsManager {
         if (!this.queue.length || this.epoch !== myEpoch) break;
       }
 
-      // Fast path: browser speechSynthesis (instant, no network).
+      // Fast path: browser speechSynthesis (instant, no network, no quota).
       if (preferBrowser && hasBrowserTts) {
         const sentence = this.queue.shift();
         try { await this._browserSpeakAsync(sentence); continue; } catch {}
       }
 
-      // Gemini TTS: batch queued text into ONE request to avoid long sequential delays.
-      let text = this.queue.shift() || '';
-      // Only wait briefly for more chunks if text looks incomplete/short.
-      const trimmed = text.trim();
-      const looksComplete = /[.!?\u0964]["')\]]?\s*$/.test(trimmed) && trimmed.length >= 6;
-      if (!looksComplete && trimmed.length < 60) {
-        const batchEnd = Date.now() + 80;
-        while (this.epoch === myEpoch && Date.now() < batchEnd) {
-          if (this.queue.length) {
-            const next = this.queue.shift();
-            if ((text + ' ' + next).length <= 600) { text = (text + ' ' + next).trim(); continue; }
-            this.queue.unshift(next); break;
-          }
-          await new Promise(r => setTimeout(r, 30));
-        }
-      } else {
-        // Grab any already-queued chunks immediately (no wait).
-        while (this.queue.length) {
-          const next = this.queue.shift();
-          if ((text + ' ' + next).length <= 600) { text = (text + ' ' + next).trim(); }
-          else { this.queue.unshift(next); break; }
-        }
-      }
+      // Gemini TTS: one merged request per turn keeps the free quota alive.
+      const text = await this._collect(this.queue.shift() || '', myEpoch);
+      if (!text) continue;
 
       let played = false;
       let lastErr = null;
-      if (key && text.trim()) {
-        for (let attempt = 0; attempt < 2 && !played && this.epoch === myEpoch; attempt++) {
-          try {
-            await this._streamSentence(text.trim(), s, key, myEpoch);
-            played = true;
-          } catch (err) {
-            lastErr = err;
-            if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
-            // Don't retry on quota/rate limit — it won't recover in 250ms.
-            if (err?.status === 429) break;
-            if (attempt === 0) await new Promise(r => setTimeout(r, 250));
-          }
+      if (!geminiBlocked) {
+        try {
+          await this._streamSentence(text, s, key, myEpoch);
+          played = true;
+          this._countTtsUse();
+        } catch (err) {
+          lastErr = err;
+          if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
         }
       }
       if (played) continue;
-      if (hasBrowserTts && text.trim()) {
-        try { await this._browserSpeakAsync(text.trim()); continue; } catch {}
-      }
-      if (lastErr && this.epoch === myEpoch && this.onError) {
-        try { this.onError(lastErr); } catch {}
-      }
-      // If quota/rate-limited, stop trying remaining chunks (they will fail too).
+
       if (lastErr?.status === 429) {
-        this.queue = [];
-        break;
+        // Quota is gone for the day: stop calling Gemini and switch to the
+        // device voice. Only log once; no repeated error popups.
+        geminiBlocked = true;
+        preferBrowser = hasBrowserTts;
+        this._markQuotaExhausted();
+        if (this.onQuota) { try { this.onQuota(); } catch {} }
+      }
+
+      // Realtime voice fallback: when the TTS quota is gone, speak the reply
+      // through the realtime voice model so chat keeps the same JARVIS /
+      // MYRAA voice instead of going silent.
+      if (!played && text && liveTtsOk) {
+        try {
+          await this.liveSpeak(text);
+          played = true;
+        } catch (err) {
+          if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+          liveTtsOk = false;
+        }
+      }
+
+      if (hasBrowserTts && text) {
+        try { await this._browserSpeakAsync(text); continue; } catch {}
+      }
+      if (lastErr && lastErr.status !== 429 && this.epoch === myEpoch && this.onError) {
+        try { this.onError(lastErr); } catch {}
       }
     }
     if (this.epoch === myEpoch) {
@@ -531,7 +577,7 @@ class StreamingTtsManager {
   async _streamSentence(text, settings, key, myEpoch) {
     this.ctrl = new AbortController();
     const preferred = settings.ttsModel || 'gemini-3.8-flash-tts';
-    const voice = settings.ttsVoice || 'Charon';
+    const voice = resolveVoiceName(settings);
     // Fallback list: avoid preview models that hang on some keys.
     const candidates = [preferred, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
       .filter((v, i, a) => v && a.indexOf(v) === i);
