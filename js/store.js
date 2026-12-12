@@ -231,6 +231,26 @@ export const Store = {
     return state.settings;
   },
 
+  // Re-read everything from storage (used after cloud sync). Modules keep a
+  // single state object, so this refreshes data without a page reload.
+  reloadFromStorage() {
+    try {
+      state.settings = Object.assign({}, DEFAULT_SETTINGS, lsRead('settings', {}));
+      state.sessions = Array.isArray(lsRead('sessions', [])) ? lsRead('sessions', []) : [];
+      state.activeSessionId = lsRead('activeSessionId', '') || '';
+      state.tasks = Array.isArray(lsRead('tasks', [])) ? lsRead('tasks', []) : [];
+      state.memories = Array.isArray(lsRead('memories', [])) ? lsRead('memories', []) : [];
+      ensureSession();
+      notify('settings');
+      notify('sessions');
+      notify('tasks');
+      notify('memories');
+      return true;
+    } catch (e) {
+      return false;
+    }
+  },
+
   updateSettings(patch) {
     Object.assign(state.settings, patch);
     saveSettings();

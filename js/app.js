@@ -4,14 +4,14 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, TTS_VOICES, VOICE_PERSONAS, AGENT_MODES
-} from './store.js';
-import { AudioEngine } from './audio.js';
-import { GeminiLiveSession } from './gemini-live.js';
+} from './store.js?v=2026-12-12-6';
+import { AudioEngine } from './audio.js?v=2026-12-12-6';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-12-6';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js';
-import { HUD } from './hud.js';
-import { Auth } from './auth.js';
+} from './gemini-engine.js?v=2026-12-12-6';
+import { HUD } from './hud.js?v=2026-12-12-6';
+import { Auth } from './auth.js?v=2026-12-12-6';
 
 const $ = (id) => document.getElementById(id);
 
@@ -869,7 +869,32 @@ function renderSettings() {
 
   const coreDesc = (CORE_MODELS.find(m => m.id === s.coreModel) || {}).desc || '';
 
+  const cu = (Auth.currentUser && Auth.currentUser()) || null;
+  let accountLabel = 'Not signed in';
+  if (cu && cu.email) {
+    const pm = /^p(\d+)@jarvis-user\.local$/.exec(cu.email);
+    accountLabel = pm ? 'Mobile ' + pm[1] : cu.email;
+  }
+
   body.innerHTML = `
+    <section class="sg">
+      <h3>ACCOUNT</h3>
+      <div class="box">
+        <div class="sr">
+          <div>
+            <b>Signed in</b>
+            <small>${escapeHtml(accountLabel)}</small>
+          </div>
+          <div class="rowbtns">
+            <button class="rst" id="btnSignOut" type="button">SIGN OUT</button>
+          </div>
+        </div>
+        <div class="sr">
+          <div><small>Chats and settings are saved to this account in the cloud.</small></div>
+        </div>
+      </div>
+    </section>
+
     <section class="sg">
       <h3>GEMINI API</h3>
       <div class="box api-box">
@@ -1175,25 +1200,113 @@ function setAuthMsg(msg, ok=false) {
   const el = $('authMsg');
   if (!el) return;
   el.textContent = msg || '';
-  el.className = 'auth-msg' + (ok ? ' ok' : '');
+  el.className = 'auth-msg' + (ok ? ' ok' : '') + (msg ? ' show' : '');
 }
+
+function setAuthBusy(busy, label) {
+  const b = $('btnAuthSubmit');
+  if (!b) return;
+  b.classList.toggle('busy', !!busy);
+  b.disabled = !!busy;
+  const t = b.querySelector('.auth-main-txt');
+  if (t) t.textContent = label || (authMode === 'login' ? 'LOG IN' : 'CREATE ACCOUNT');
+}
+
 function updateAuthUI() {
   const isPhone = authMethod === 'phone';
-  $('authIdLabel').textContent = isPhone ? 'Mobile Number' : 'Gmail';
-  $('authId').type = isPhone ? 'tel' : 'email';
-  $('authId').placeholder = isPhone ? '01XXXXXXXXX' : 'example@gmail.com';
-  $('authSub').textContent = authMode === 'login' ? 'Login to continue' : 'Create your account';
-  $('btnAuthSubmit').textContent = authMode === 'login' ? 'LOGIN' : 'SIGN UP';
-  $('btnAuthToggle').textContent = authMode === 'login' ? 'CREATE ACCOUNT' : 'I HAVE ACCOUNT';
+  const signup = authMode === 'signup';
+  const idEl = $('authId');
+  if ($('authIdLabel')) $('authIdLabel').textContent = isPhone ? 'Mobile number' : 'Gmail address';
+  if (idEl) {
+    idEl.type = isPhone ? 'tel' : 'email';
+    idEl.inputMode = isPhone ? 'tel' : 'email';
+    idEl.placeholder = isPhone ? '01XXXXXXXXX' : 'you@gmail.com';
+    idEl.autocomplete = isPhone ? 'tel' : 'username';
+  }
+  const passEl = $('authPass');
+  if (passEl) passEl.autocomplete = signup ? 'new-password' : 'current-password';
+  if ($('authTitle')) $('authTitle').textContent = signup ? 'Create your account' : 'Welcome back';
+  if ($('authSub')) $('authSub').textContent = signup
+    ? 'Set up your private cloud workspace.'
+    : 'Log in to continue to your agent.';
+  if ($('authSwitchTxt')) $('authSwitchTxt').textContent = signup ? 'Already have an account?' : 'New to Jarvis?';
+  const toggle = $('btnAuthToggle');
+  if (toggle) toggle.textContent = signup ? 'Log in' : 'Create an account';
+  setAuthBusy(false, signup ? 'CREATE ACCOUNT' : 'LOG IN');
   document.querySelectorAll('[data-auth-tab]').forEach(b => b.classList.toggle('active', b.dataset.authTab === authMethod));
   setAuthMsg('');
 }
+
+function authErrorText(e) {
+  const raw = String((e && (e.message || e.code)) || e || '');
+  const m = raw.match(/\(auth\/([^)]+)\)/);
+  const code = (e && e.code) || (m ? 'auth/' + m[1] : '');
+  const map = {
+    'auth/invalid-credential': 'Wrong email or password. Please try again.',
+    'auth/invalid-login-credentials': 'Wrong email or password. Please try again.',
+    'auth/wrong-password': 'Wrong password. Please try again.',
+    'auth/user-not-found': 'No account found with this email.',
+    'auth/invalid-email': 'That email address is not valid. Check it and try again.',
+    'auth/email-already-in-use': 'This email already has an account. Log in instead.',
+    'auth/weak-password': 'Password is too weak — use at least 6 characters.',
+    'auth/network-request-failed': 'Network error. Check your internet connection and try again.',
+    'auth/too-many-requests': 'Too many attempts. Wait a minute, then try again.',
+    'auth/operation-not-allowed': 'Email/Password login is disabled in Firebase Console → Authentication → Sign-in method.',
+    'auth/invalid-api-key': 'Firebase API key is invalid. Check js/firebase-config.js.',
+    'auth/unauthorized-domain': 'This domain is not authorized in Firebase Authentication settings.',
+    'auth/app-not-authorized': 'This domain is not authorized in Firebase Authentication settings.',
+    'auth/internal-error': 'Login service error. Try again in a moment.',
+    'auth/missing-password': 'Enter your password.'
+  };
+  if (map[code]) return map[code];
+  const cleaned = raw.replace('Firebase: ', '').replace(/\(auth\/.*\)\.?/g, '').trim();
+  return cleaned || 'Could not log in. Please try again.';
+}
+
+function validateAuthInput(identifier, password) {
+  if (!identifier) return authMethod === 'phone' ? 'Enter your mobile number.' : 'Enter your Gmail address.';
+  if (authMethod === 'gmail' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(identifier)) {
+    return 'Enter a valid Gmail address (like you@gmail.com).';
+  }
+  if (authMethod === 'phone' && String(identifier).replace(/\D/g, '').length < 10) {
+    return 'Enter a valid mobile number with country/area code.';
+  }
+  if (!password) return 'Enter your password.';
+  if ((authMode === 'signup' || authMode === 'login') && password.length < 6) {
+    return 'Password must be at least 6 characters.';
+  }
+  return '';
+}
+
 function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
 function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; }
 
+function showAuthScreen() {
+  document.documentElement.classList.remove('lock', 'intro');
+  const mainApp = document.querySelector('main.app');
+  if (mainApp) mainApp.removeAttribute('inert');
+  showAuth();
+}
+
+function finishBootLoader() {
+  const introHost = $('introHost');
+  if (!introHost) return;
+  const bootEl = $('boot');
+  if (bootEl) bootEl.classList.add('out');
+  setTimeout(() => {
+    introHost.remove();
+    document.documentElement.classList.remove('intro');
+  }, 380);
+}
+
+
 async function syncCloudToLocal() {
   try {
-    const data = await Auth.loadUserData();
+    // Cloud must never block the app: if Firestore is slow/unreachable, move on.
+    const data = await Promise.race([
+      Auth.loadUserData(),
+      new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
+    ]);
     if (!data) return;
     // Restore settings/messages if present (do not overwrite api key with empty)
     if (data.settings && typeof data.settings === 'object') {
@@ -1226,33 +1339,54 @@ function scheduleCloudSave() {
 }
 
 async function handleAuthSubmit() {
+  if ($('btnAuthSubmit')?.classList.contains('busy')) return;
   const identifier = $('authId').value.trim();
   const password = $('authPass').value;
+  const invalid = validateAuthInput(identifier, password);
+  if (invalid) { setAuthMsg(invalid); return; }
+
+  setAuthBusy(true, authMode === 'login' ? 'LOGGING IN…' : 'CREATING…');
+  setAuthMsg(authMode === 'login' ? 'Signing in…' : 'Creating your account…', true);
   try {
-    $('btnAuthSubmit').disabled = true;
-    setAuthMsg(authMode === 'login' ? 'Logging in...' : 'Creating account...', true);
-    if (authMode === 'login') await Auth.signIn({ method: authMethod, identifier, password });
-    else await Auth.signUp({ method: authMethod, identifier, password });
-    // onAuthStateChanged will handle success
+    if (!Auth.ready) await Auth.init();
+    if (authMode === 'login') {
+      // First-time users are signed up automatically with the same details,
+      // so a missing account can never block the login.
+      await Auth.signInOrCreate({ method: authMethod, identifier, password });
+    } else {
+      await Auth.signUp({ method: authMethod, identifier, password });
+    }
+    setAuthMsg('Signed in. Loading your workspace…', true);
+    // onAuthStateChanged takes over from here.
   } catch (e) {
-    const msg = String(e?.message || e || 'Login failed').replace('Firebase: ', '').replace(/\(auth\/.*\)\.?/, '').trim();
-    setAuthMsg(msg || 'Login failed.');
-  } finally {
-    $('btnAuthSubmit').disabled = false;
+    setAuthMsg(authErrorText(e));
+    setAuthBusy(false);
   }
 }
 
-async function startAfterAuth() {
-  hideAuth();
-  // continue normal startup (boot/lock/main)
-  bootApp();
-}
-
 function initAuthUI() {
-  document.querySelectorAll('[data-auth-tab]').forEach(b => b.addEventListener('click', () => { authMethod = b.dataset.authTab; updateAuthUI(); }));
-  $('btnAuthToggle')?.addEventListener('click', () => { authMode = authMode === 'login' ? 'signup' : 'login'; updateAuthUI(); });
+  document.querySelectorAll('[data-auth-tab]').forEach(b => b.addEventListener('click', () => {
+    authMethod = b.dataset.authTab;
+    updateAuthUI();
+  }));
+  $('btnAuthToggle')?.addEventListener('click', () => {
+    authMode = authMode === 'login' ? 'signup' : 'login';
+    updateAuthUI();
+    $('authId')?.focus();
+  });
   $('btnAuthSubmit')?.addEventListener('click', handleAuthSubmit);
+  $('btnAuthEye')?.addEventListener('click', () => {
+    const p = $('authPass');
+    const eye = $('btnAuthEye');
+    if (!p || !eye) return;
+    const show = p.type === 'password';
+    p.type = show ? 'text' : 'password';
+    eye.classList.toggle('on', show);
+    eye.setAttribute('aria-pressed', show ? 'true' : 'false');
+    eye.setAttribute('aria-label', show ? 'Hide password' : 'Show password');
+  });
   $('authPass')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAuthSubmit(); });
+  $('authId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('authPass')?.focus(); } });
   updateAuthUI();
 }
 
@@ -1478,7 +1612,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-12-netonly';
+    const SW_BUILD = '2026-12-12-netonly-6';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -1544,6 +1678,23 @@ function init() {
   $('btnSetBack')?.addEventListener('click', () => closePane('setView'));
   $('settingsBody')?.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.id === 'btnSignOut') {
+      if (t.dataset.busy) return;
+      t.dataset.busy = '1';
+      t.textContent = 'SIGNING OUT…';
+      try {
+        await Auth.signOut();
+        // Ensure the login screen is visible even if the auth event is late.
+        try { document.querySelectorAll('.screen-pane.open').forEach(p => p.classList.remove('open')); } catch (_) {}
+        showAuthScreen();
+        toast('Signed out.');
+      } catch (err) {
+        t.textContent = 'SIGN OUT';
+        delete t.dataset.busy;
+        toast('Could not sign out. Try again.');
+      }
+      return;
+    }
     if (t.id === 'btnShowKey') {
       const inp = $('setApiKey');
       if (!inp) return;
@@ -1689,37 +1840,49 @@ function startAppOnce() {
   init();
 }
 
-/* Remove the boot animation so the login screen can never be covered by it. */
-function revealAuthScreen() {
-  const introHost = $('introHost');
-  if (introHost) introHost.remove();
-  document.documentElement.classList.remove('lock', 'intro');
-  const mainApp = document.querySelector('main.app');
-  if (mainApp) mainApp.removeAttribute('inert');
-  showAuth();
+function refreshFromStore() {
+  try {
+    renderModes();
+    renderExecLog();
+    renderChatMessages();
+    updateChatHeaderControls();
+    updateTasksBadge();
+  } catch (e) { console.warn('refresh failed', e); }
 }
+
+async function enterAppFromCloud() {
+  window.__jarvisSkipIntro = true;
+  window.__jarvisSkipLock = true;
+  hideAuth();
+  startAppOnce();
+  // Restore the cloud workspace in the background, then refresh the UI.
+  try {
+    await syncCloudToLocal();
+    Store.reloadFromStorage();
+    refreshFromStore();
+  } catch (e) { console.warn(e); }
+}
+
+let _authHandledUser = false;
 
 function handleAuthUser(user) {
   if (user) {
-    setAuthMsg('Loading your account...', true);
-    syncCloudToLocal().catch((e) => console.warn(e)).then(() => {
-      if (!sessionStorage.getItem('jarvis_auth_synced')) {
-        sessionStorage.setItem('jarvis_auth_synced', '1');
-        location.reload();
-        return;
-      }
-      // Just authenticated (or restored): skip the intro animation and the
-      // second passcode screen. Firebase login already unlocked the app.
-      window.__jarvisSkipIntro = true;
-      window.__jarvisSkipLock = true;
-      hideAuth();
-      startAppOnce();
-    });
+    // Token refreshes also fire this; one entry per sign-in is enough.
+    if (_authHandledUser) return;
+    _authHandledUser = true;
+    enterAppFromCloud();
   } else {
+    _authHandledUser = false;
     sessionStorage.removeItem('jarvis_auth_synced');
-    revealAuthScreen();
+    const passEl = $('authPass');
+    if (passEl) passEl.value = '';
+    authMode = 'login';
+    updateAuthUI();
+    showAuthScreen();
   }
 }
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot() {
   initAuthUI();
@@ -1730,32 +1893,62 @@ async function boot() {
     return;
   }
 
-  // Show the login screen at once. Firebase/CDN loading must never delay it.
-  revealAuthScreen();
-  setAuthMsg('', true);
+  // The loading screen is consumed here, so it must not replay after login.
+  window.__jarvisSkipIntro = true;
+  window.__jarvisSkipLock = true;
+  hideAuth();
 
-  const wireAuth = () => {
-    Auth.onChange(handleAuthUser);
-    const cu = Auth.currentUser();
-    if (cu) handleAuthUser(cu);
+  const t0 = performance.now();
+  const MIN_BOOT_MS = 2000;
+  let initRes = null;
+  let initErr = null;
+
+  const initTask = Auth.init().then((r) => { initRes = r; }).catch((e) => { initErr = e; });
+  await Promise.race([initTask, sleep(8000)]);
+
+  // Let the loading animation play even on a fast connection.
+  const wait = MIN_BOOT_MS - (performance.now() - t0);
+  if (wait > 0) await sleep(wait);
+
+  // Loading finished: close the loader, then show the login card or the app.
+  const openLogin = () => {
+    finishBootLoader();
+    setTimeout(showAuthScreen, 130);
   };
 
-  const initPromise = Auth.init();
-  let inited = false;
-  initPromise.then((res) => {
-    inited = true;
-    if (res && res.configured) wireAuth();
-  }).catch((e) => {
-    console.warn('Auth init failed', e);
-    setAuthMsg('Could not reach the login service. Check internet and reload.');
-  });
+  if (initErr) {
+    console.warn('Auth init failed', initErr);
+    openLogin();
+    setAuthMsg('Could not reach the login service. Check your internet, then tap LOG IN to retry.');
+    return;
+  }
 
-  // If the CDN is slow, tell the user but keep the login screen usable.
-  setTimeout(() => {
-    if (!inited && !document.getElementById('authMsg')?.textContent) {
-      setAuthMsg('Connecting to login service...', true);
-    }
-  }, 4000);
+  if (!(initRes && initRes.configured)) {
+    finishBootLoader();
+    setTimeout(() => { hideAuth(); startAppOnce(); }, 130);
+    return;
+  }
+
+  const user = Auth.currentUser();
+  if (user) {
+    // Enter the app right away; the cloud workspace loads in the background.
+    _authHandledUser = true;
+    finishBootLoader();
+    setTimeout(() => {
+      window.__jarvisSkipIntro = true;
+      window.__jarvisSkipLock = true;
+      hideAuth();
+      startAppOnce();
+      Auth.onChange(handleAuthUser);
+      syncCloudToLocal()
+        .then(() => { Store.reloadFromStorage(); refreshFromStore(); })
+        .catch(() => {});
+    }, 130);
+    return;
+  }
+
+  openLogin();
+  if (initRes.configured) Auth.onChange(handleAuthUser);
 }
 
 if (document.readyState === 'loading') {

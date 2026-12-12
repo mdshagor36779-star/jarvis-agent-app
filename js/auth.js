@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-12-6';
 
 let app = null;
 let auth = null;
@@ -69,6 +69,27 @@ export const Auth = {
     if (!password) throw new Error('Enter your password.');
     const cred = await authMod.signInWithEmailAndPassword(auth, email, password);
     return cred.user;
+  },
+
+  // Log in, and if the account does not exist yet, create it with the same
+  // details. Prevents the common "login failed" dead end for new users.
+  async signInOrCreate({ method, identifier, password }) {
+    try {
+      return await this.signIn({ method, identifier, password });
+    } catch (e) {
+      const code = e?.code || '';
+      const missing = code === 'auth/user-not-found'
+        || code === 'auth/invalid-credential'
+        || code === 'auth/invalid-login-credentials';
+      if (!missing) throw e;
+      try {
+        return await this.signUp({ method, identifier, password });
+      } catch (e2) {
+        // Account actually exists -> the original attempt had a bad password.
+        if (e2?.code === 'auth/email-already-in-use') throw e;
+        throw e2;
+      }
+    }
   },
 
   async signOut() {
