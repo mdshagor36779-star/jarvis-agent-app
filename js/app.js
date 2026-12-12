@@ -1475,9 +1475,23 @@ function init() {
   });
 
 
-  // PWA install/offline support
+  // PWA install support. The worker is network-only (never serves stale files).
+  // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    const SW_BUILD = '2026-12-12-netonly';
+    window.addEventListener('load', async () => {
+      try {
+        const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
+        reg.update().catch(() => {});
+        // Drop any caches left by older app versions.
+        if (window.caches) caches.keys().then((ks) => ks.forEach((k) => caches.delete(k))).catch(() => {});
+        navigator.serviceWorker.addEventListener('controllerchange', () => {
+          if (sessionStorage.getItem('jarvis_sw_reloaded') === SW_BUILD) return;
+          sessionStorage.setItem('jarvis_sw_reloaded', SW_BUILD);
+          location.reload();
+        });
+      } catch (_) { /* no PWA support: app still works */ }
+    });
   }
 
   // Drawer tabs & actions
@@ -1675,41 +1689,73 @@ function startAppOnce() {
   init();
 }
 
-async function boot() {
-  initAuthUI();
-  try {
-    const res = await Auth.init();
-    if (!res.configured) {
+/* Remove the boot animation so the login screen can never be covered by it. */
+function revealAuthScreen() {
+  const introHost = $('introHost');
+  if (introHost) introHost.remove();
+  document.documentElement.classList.remove('lock', 'intro');
+  const mainApp = document.querySelector('main.app');
+  if (mainApp) mainApp.removeAttribute('inert');
+  showAuth();
+}
+
+function handleAuthUser(user) {
+  if (user) {
+    setAuthMsg('Loading your account...', true);
+    syncCloudToLocal().catch((e) => console.warn(e)).then(() => {
+      if (!sessionStorage.getItem('jarvis_auth_synced')) {
+        sessionStorage.setItem('jarvis_auth_synced', '1');
+        location.reload();
+        return;
+      }
+      // Just authenticated (or restored): skip the intro animation and the
+      // second passcode screen. Firebase login already unlocked the app.
+      window.__jarvisSkipIntro = true;
+      window.__jarvisSkipLock = true;
       hideAuth();
       startAppOnce();
-      return;
-    }
-    showAuth();
-    const handleUser = async (user) => {
-      if (user) {
-        setAuthMsg('Loading your account...', true);
-        try { await syncCloudToLocal(); } catch (e) { console.warn(e); }
-        if (!sessionStorage.getItem('jarvis_auth_synced')) {
-          sessionStorage.setItem('jarvis_auth_synced', '1');
-          location.reload();
-          return;
-        }
-        hideAuth();
-        startAppOnce();
-      } else {
-        sessionStorage.removeItem('jarvis_auth_synced');
-        showAuth();
-      }
-    };
-    Auth.onChange(handleUser);
-    // Also handle case where auth state is already known
-    const cu = Auth.currentUser();
-    if (cu) handleUser(cu);
-  } catch (e) {
-    console.warn('Auth init failed', e);
+    });
+  } else {
+    sessionStorage.removeItem('jarvis_auth_synced');
+    revealAuthScreen();
+  }
+}
+
+async function boot() {
+  initAuthUI();
+
+  if (!Auth.isConfigured()) {
     hideAuth();
     startAppOnce();
+    return;
   }
+
+  // Show the login screen at once. Firebase/CDN loading must never delay it.
+  revealAuthScreen();
+  setAuthMsg('', true);
+
+  const wireAuth = () => {
+    Auth.onChange(handleAuthUser);
+    const cu = Auth.currentUser();
+    if (cu) handleAuthUser(cu);
+  };
+
+  const initPromise = Auth.init();
+  let inited = false;
+  initPromise.then((res) => {
+    inited = true;
+    if (res && res.configured) wireAuth();
+  }).catch((e) => {
+    console.warn('Auth init failed', e);
+    setAuthMsg('Could not reach the login service. Check internet and reload.');
+  });
+
+  // If the CDN is slow, tell the user but keep the login screen usable.
+  setTimeout(() => {
+    if (!inited && !document.getElementById('authMsg')?.textContent) {
+      setAuthMsg('Connecting to login service...', true);
+    }
+  }, 4000);
 }
 
 if (document.readyState === 'loading') {

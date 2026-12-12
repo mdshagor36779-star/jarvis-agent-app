@@ -148,6 +148,8 @@ export const HUD = {
     const introHost = document.getElementById('introHost');
     const lockHost = document.getElementById('lockHost');
     const mainApp = document.querySelector('main.app');
+    const skipIntro = !!window.__jarvisSkipIntro;
+    const skipLock = !!window.__jarvisSkipLock;
 
     const unlock = () => {
       document.documentElement.classList.remove('lock', 'intro');
@@ -156,7 +158,7 @@ export const HUD = {
     };
 
     const startLock = () => {
-      if (!s.lockEnabled || !lockHost) {
+      if (!s.lockEnabled || !lockHost || skipLock) {
         if (lockHost) lockHost.remove();
         unlock();
         return;
@@ -168,7 +170,7 @@ export const HUD = {
       });
     };
 
-    if (!s.introEnabled || !introHost) {
+    if (!s.introEnabled || !introHost || skipIntro) {
       if (introHost) introHost.remove();
       document.documentElement.classList.remove('intro');
       startLock();

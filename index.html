@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#02060d">
   <title>JARVIS · AI Agent</title>
-  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-12-1">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap">
-  <link rel="stylesheet" href="./css/tokens.css">
-  <link rel="stylesheet" href="./css/hud.css">
-  <link rel="stylesheet" href="./css/agent.css">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-12-1">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-12-1">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-12-1">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -370,6 +370,32 @@
     </div>
   </aside>
 
-  <script type="module" src="./js/app.js"></script>
+  <script>
+    /* Build stamp: clears files/caches left by older versions so the newest
+       HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
+    (function () {
+      var BUILD = '2026-12-12-1';
+      try {
+        var seen = localStorage.getItem('jarvis_build');
+        if (seen !== BUILD) {
+          localStorage.setItem('jarvis_build', BUILD);
+          if ('caches' in window) {
+            caches.keys().then(function (keys) {
+              keys.forEach(function (k) { caches.delete(k); });
+            }).catch(function () {});
+          }
+          if ('serviceWorker' in navigator) {
+            navigator.serviceWorker.getRegistrations().then(function (regs) {
+              regs.forEach(function (r) {
+                var url = (r.active && r.active.scriptURL) || '';
+                if (url.indexOf('v=') === -1) r.unregister();
+              });
+            }).catch(function () {});
+          }
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script type="module" src="./js/app.js?v=2026-12-12-1"></script>
 </body>
 </html>

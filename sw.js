@@ -1,27 +1,40 @@
-const CACHE = 'jarvis-v4';
-const ASSETS = [
-  './',
-  './index.html',
-  './manifest.webmanifest'
-];
-self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS)).then(() => self.skipWaiting()));
+// JARVIS service worker — network-only.
+// The old cache-first worker could keep serving stale HTML/JS after an update,
+// which made the app show an old screen (no login UI). This version never
+// serves stale files: every request goes to the network, so a deploy is live
+// immediately. The worker still exists so the app stays installable as a PWA.
+const BUILD = 'jarvis-netonly-2026-12-12';
+
+self.addEventListener('install', () => {
+  self.skipWaiting();
 });
+
 self.addEventListener('activate', (e) => {
-  e.waitUntil(caches.keys().then(keys => Promise.all(keys.filter(k => k !== CACHE).map(k => caches.delete(k)))).then(() => self.clients.claim()));
+  e.waitUntil(
+    caches.keys()
+      .then((keys) => Promise.all(keys.map((k) => caches.delete(k))))
+      .then(() => self.clients.claim())
+  );
 });
-self.addEventListener('fetch', (e) => {
-  if (e.request.method !== 'GET') return;
-  const url = new URL(e.request.url);
-  if (url.origin !== location.origin) return;
-  // Network first for JS/CSS to avoid stale app code.
-  if (url.pathname.endsWith('.js') || url.pathname.endsWith('.css') || url.pathname.endsWith('.html')) {
-    e.respondWith(fetch(e.request).then(res => {
-      const copy = res.clone();
-      caches.open(CACHE).then(c => c.put(e.request, copy)).catch(()=>{});
-      return res;
-    }).catch(() => caches.match(e.request)));
-    return;
+
+self.addEventListener('message', (e) => {
+  if (e.data && e.data.type === 'BUILD') {
+    e.source && e.source.postMessage({ type: 'BUILD', build: BUILD });
   }
-  e.respondWith(caches.match(e.request).then(r => r || fetch(e.request)));
+  if (e.data && e.data.type === 'SKIP_WAITING') self.skipWaiting();
+});
+
+self.addEventListener('fetch', (e) => {
+  const req = e.request;
+  if (req.method !== 'GET') return;
+  let url;
+  try { url = new URL(req.url); } catch (_) { return; }
+  if (url.origin !== location.origin) return; // let API/CDN requests pass through
+
+  // Network only; no cache writes, no stale responses.
+  // 'no-store' also skips the HTTP cache so a new deploy is visible at once.
+  e.respondWith(
+    fetch(req, { cache: 'no-store' })
+      .catch(() => new Response('Offline', { status: 503, headers: { 'Content-Type': 'text/plain' } }))
+  );
 });
