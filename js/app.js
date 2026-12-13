@@ -4,15 +4,15 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-13-1';
-import { AudioEngine } from './audio.js?v=2026-12-13-1';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-1';
-import { LiveTts } from './live-tts.js?v=2026-12-13-1';
+} from './store.js?v=2026-12-13-2';
+import { AudioEngine } from './audio.js?v=2026-12-13-2';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-2';
+import { LiveTts } from './live-tts.js?v=2026-12-13-2';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-13-1';
-import { HUD } from './hud.js?v=2026-12-13-1';
-import { Auth } from './auth.js?v=2026-12-13-1';
+} from './gemini-engine.js?v=2026-12-13-2';
+import { HUD } from './hud.js?v=2026-12-13-2';
+import { Auth } from './auth.js?v=2026-12-13-2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -30,6 +30,9 @@ let chatLivePrimed = false;
 let chatLiveAudioPlayed = false;
 let chatLiveTextSource = '';
 let chatLiveCfg = { voicePersona: Store.getSettings().voicePersona, lang: Store.getSettings().lang };
+// After a realtime connect failure, skip reconnecting for a short while so
+// replies stay instant via the fast text path instead of waiting each time.
+let chatLiveBlockedUntil = 0;
 let wavRecorder = null;
 let isRecordingClip = false;
 let isChatBusy = false;
@@ -289,6 +292,7 @@ function createChatLive() {
     onError: (msg) => {
       chatLive = null;
       chatLiveReady = null;
+      chatLiveBlockedUntil = Date.now() + 45000;
       finishChatLive(new Error(friendlyLiveError(msg)));
     },
   });
@@ -308,9 +312,10 @@ async function ensureChatLive() {
   }
   const instance = chatLive;
   chatLiveReady = instance.start({ mic: false })
-    .then(() => { chatLiveReady = null; return instance; })
+    .then(() => { chatLiveReady = null; chatLiveBlockedUntil = 0; return instance; })
     .catch((e) => {
       chatLiveReady = null;
+      chatLiveBlockedUntil = Date.now() + 45000;
       if (chatLive === instance) chatLive = null;
       throw e;
     });
@@ -462,6 +467,9 @@ async function submitChatText(rawText) {
     // connect, fall back to the fast text model plus TTS.
     if (s.autoSpeak) {
       try {
+        if (Date.now() < chatLiveBlockedUntil) {
+          throw new Error('Realtime voice paused after a recent connection failure.');
+        }
         const liveRes = await runChatLiveTurn(text, hooks);
         liveAudioPlayed = !!liveRes.audioPlayed;
         if (!liveRes || !liveRes.text) throw new Error('empty realtime reply');
