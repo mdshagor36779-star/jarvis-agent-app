@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-13-2';
+import { Store } from './store.js?v=2026-12-13-4';
 
 export const HUD = {
   initLayoutScaling() {
@@ -386,63 +386,167 @@ export const HUD = {
       $('batStat').textContent = 'N/A';
     }
 
-    // Real device info (web apps cannot read true CPU/GPU load).
-    const cores = navigator.hardwareConcurrency || null;
-    const mem = navigator.deviceMemory || null; // GB (Chrome/Android)
-    const gpuInfo = (() => {
-      try {
-        const c = document.createElement('canvas');
-        const gl = c.getContext('webgl') || c.getContext('experimental-webgl');
-        if (!gl) return null;
-        const dbg = gl.getExtension('WEBGL_debug_renderer_info');
-        if (dbg) return gl.getParameter(dbg.UNMASKED_RENDERER_WEBGL) || null;
-        return gl.getParameter(gl.RENDERER) || null;
-      } catch { return null; }
-    })();
-
-    // Measure real main-thread lag as a simple load signal.
-    let lastTick = performance.now();
-    let lagPct = 0;
-    const tickSys = () => {
-      const now = performance.now();
-      const drift = Math.max(0, now - lastTick - 2000);
-      lastTick = now;
-      // 0ms drift => ~5% baseline, bigger drift => higher load (real).
-      lagPct = Math.max(3, Math.min(99, Math.round(5 + Math.min(95, drift / 20))));
-      if ($('cpuv')) $('cpuv').textContent = cores ? `${cores}C · ${lagPct}%` : (lagPct + '%');
-      if ($('cpub')) $('cpub').style.width = lagPct + '%';
-
-      if (mem) {
-        const memPct = Math.min(99, Math.round((mem / 16) * 100));
-        if ($('gpuv')) $('gpuv').textContent = `${mem}GB RAM`;
-        if ($('gpub')) $('gpub').style.width = Math.max(10, memPct) + '%';
-      } else if (gpuInfo) {
-        if ($('gpuv')) $('gpuv').textContent = 'WEBGL';
-        if ($('gpub')) $('gpub').style.width = '60%';
-      } else {
-        if ($('gpuv')) $('gpuv').textContent = 'N/A';
-        if ($('gpub')) $('gpub').style.width = '0%';
-      }
+    // ===== Live system load =====
+    // A web page cannot read total CPU/GPU load or the device temperature
+    // sensor. Instead of inventing numbers we measure real signals:
+    //  - CPU row: how much of each second the main thread is blocked
+    //    (event-loop lag + long tasks) — a real measurement, shown with ≈.
+    //  - GPU row: real rendering load derived from measured frames per second
+    //    against the screen's real refresh rate — shown with ≈.
+    //  - TEMP: N/A in a browser; a real sensor value when the APK's native
+    //    bridge (window.JarvisNative.read()) is present.
+    const cores = navigator.hardwareConcurrency || 0;
+    const clampPct = (n) => Math.max(0, Math.min(99, Math.round(n)));
+    const setRow = (vId, bId, text, pct) => {
+      if ($(vId)) $(vId).textContent = text;
+      if ($(bId)) $(bId).style.width = clampPct(pct) + '%';
     };
-    tickSys();
-    setInterval(tickSys, 2000);
 
-    // Temperature indicator (Dhaka default or Geo if granted, non-blocking)
-    const paintTemp = (tempC) => {
-      if (tempC == null) return;
+    // Native bridge contract (Android APK):
+    // window.JarvisNative.read() returns JSON { cpuLoad, gpuLoad, tempC }
+    // (object or string) from a synchronous WebView JS interface. A Capacitor
+    // plugin (JarvisTelemetry, async read()) is also supported.
+    let nativeSnapshot = null;
+    const capTelemetry = window.Capacitor?.Plugins?.JarvisTelemetry;
+    if (capTelemetry && typeof capTelemetry.read === 'function') {
+      const pull = () => capTelemetry.read().then((d) => { nativeSnapshot = d; }).catch(() => {});
+      pull();
+      setInterval(pull, 1000);
+    }
+    const readNative = () => {
+      try {
+        const n = window.JarvisNative;
+        if (!n) return nativeSnapshot;
+        const raw = typeof n.read === 'function' ? n.read()
+          : (typeof n.getTelemetry === 'function' ? n.getTelemetry() : null);
+        if (!raw) return nativeSnapshot;
+        const d = typeof raw === 'string' ? JSON.parse(raw) : raw;
+        return d && typeof d === 'object' ? d : nativeSnapshot;
+      } catch { return nativeSnapshot; }
+    };
+
+    // --- Frame sampling (real FPS / render load / thread blocking) ---
+    let frames = 0;
+    let frameStart = performance.now();
+    let lastFrameAt = performance.now();
+    let jankMs = 0;          // time spent in frames that stalled >100 ms
+    let fps = 60;
+    let peakFps = 60;
+    let rafOn = !document.hidden;
+
+    const sampleFrame = (now) => {
+      if (!rafOn) return;
+      const delta = now - lastFrameAt;
+      lastFrameAt = now;
+      if (delta > 100) jankMs += delta;
+      frames++;
+      const dt = now - frameStart;
+      if (dt >= 1000) {
+        fps = Math.round((frames * 1000) / dt);
+        frames = 0;
+        frameStart = now;
+        // Highest observed rate approximates the panel refresh rate.
+        if (fps > peakFps && fps <= 144) peakFps = fps;
+      }
+      requestAnimationFrame(sampleFrame);
+    };
+    requestAnimationFrame(sampleFrame);
+
+    // --- Main-thread blocking (real CPU pressure) ---
+    const LAG_STEP = 500;
+    let lastLagAt = performance.now();
+    let lagSamples = [];
+    setInterval(() => {
+      const now = performance.now();
+      const late = Math.max(0, now - lastLagAt - LAG_STEP);
+      lastLagAt = now;
+      lagSamples.push(late);
+      if (lagSamples.length > 8) lagSamples.shift();
+    }, LAG_STEP);
+
+    let longMs = 0;
+    if (window.PerformanceObserver) {
+      try {
+        new PerformanceObserver((list) => {
+          for (const e of list.getEntries()) longMs += e.duration || 0;
+        }).observe({ entryTypes: ['longtask'] });
+      } catch { /* not supported */ }
+    }
+
+    const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
+
+    const paintTemp = (tempC, browser) => {
+      if (tempC == null) {
+        if ($('tf')) $('tf').style.width = '0%';
+        if ($('tk')) $('tk').style.left = '0%';
+        if ($('tv')) {
+          $('tv').textContent = browser ? 'N/A' : '--°C';
+          $('tv').title = browser
+            ? 'Browsers cannot read the device temperature sensor. The Android app shows the real value.'
+            : 'Temperature sensor unavailable on this device.';
+        }
+        return;
+      }
       const p = Math.max(0, Math.min(1, (tempC - 15) / 30));
       const hot = p > 0.65;
       const c = hot ? '#ffb020' : '#19c8ff';
       if ($('tk')) { $('tk').style.left = (p * 100) + '%'; $('tk').style.borderColor = c; }
       if ($('tf')) { $('tf').style.width = (p * 100) + '%'; $('tf').style.background = c; }
-      if ($('tv')) $('tv').textContent = tempC.toFixed(1) + '°C';
+      if ($('tv')) {
+        $('tv').textContent = tempC.toFixed(1) + '°C';
+        $('tv').title = 'Live device temperature';
+      }
     };
-    if (navigator.onLine) {
-      fetch('https://api.open-meteo.com/v1/forecast?latitude=23.8103&longitude=90.4125&current=temperature_2m')
-        .then(r => r.ok ? r.json() : null)
-        .then(d => { if (d?.current?.temperature_2m != null) paintTemp(d.current.temperature_2m); })
-        .catch(() => {});
-    }
+
+    const tickSys = () => {
+      const native = readNative();
+      if (native && native.cpuLoad != null && Number.isFinite(Number(native.cpuLoad))) {
+        const cpu = clampPct(Number(native.cpuLoad));
+        const gpu = native.gpuLoad == null ? NaN : Number(native.gpuLoad);
+        setRow('cpuv', 'cpub', `${cores ? cores + 'C · ' : ''}${cpu}%`, cpu);
+        if (Number.isFinite(gpu)) setRow('gpuv', 'gpub', `${clampPct(gpu)}%`, gpu);
+        else setRow('gpuv', 'gpub', 'N/A', 0);
+        const temp = native.tempC == null ? null : Number(native.tempC);
+        paintTemp(Number.isFinite(temp) ? temp : null, false);
+        return;
+      }
+
+      // CPU: share of each second the main thread was blocked. Three real
+      // signals are combined so a stalled frame cannot be missed.
+      const lagPct = avg(lagSamples) / LAG_STEP * 100;
+      const longPct = longMs / 2000 * 100;
+      const jankPct = jankMs / 2000 * 100;
+      longMs = 0;
+      jankMs = 0;
+      const cpuPct = clampPct(Math.max(lagPct, longPct, jankPct));
+      setRow('cpuv', 'cpub', `${cores ? cores + 'C · ≈' : '≈'}${cpuPct}%`, cpuPct);
+
+      // GPU: missed frames against the panel's refresh rate.
+      const gpuPct = clampPct(((peakFps - Math.min(fps, peakFps)) / peakFps) * 100);
+      setRow('gpuv', 'gpub', `≈${gpuPct}%`, gpuPct);
+
+      // Browser: no temperature sensor exists, so show it honestly.
+      paintTemp(null, true);
+    };
+    tickSys();
+    setInterval(tickSys, 1000);
+
+    // Pause sampling while the tab is hidden so the HUD costs nothing in the
+    // background and never freezes on an old value.
+    document.addEventListener('visibilitychange', () => {
+      rafOn = !document.hidden;
+      frames = 0;
+      frameStart = performance.now();
+      lastFrameAt = performance.now();
+      lastLagAt = performance.now();
+      lagSamples = [];
+      longMs = 0;
+      jankMs = 0;
+      if (rafOn) requestAnimationFrame(sampleFrame);
+      tickSys();
+    });
+
+    paintTemp(null, true);
   },
 
   log(text, level = '') {

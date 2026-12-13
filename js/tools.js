@@ -4,7 +4,7 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-13-2';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-13-4';
 
 const TOOL_SPECS = [
   {

@@ -536,7 +536,9 @@ main.app {
 
 /* Terminal */
 .term {
-  flex: 1 1 auto;
+  /* flex-basis 0 means the command log scrolls inside its box instead of
+     growing with its text and pushing the dock/mic buttons down. */
+  flex: 1 1 0;
   padding: calc(10px * var(--s, 1)) calc(12px * var(--s, 1));
   font-size: calc(12.5px * var(--s, 1));
   line-height: 1.55;
@@ -544,6 +546,7 @@ main.app {
   min-height: calc(108px * var(--s, 1));
   max-height: calc(170px * var(--s, 1));
   overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 2px;

@@ -1,0 +1,150 @@
+package com.jarvis.agent;
+
+import android.content.Context;
+import android.os.BatteryManager;
+import android.webkit.JavascriptInterface;
+
+import java.io.BufferedReader;
+import java.io.FileReader;
+import java.util.Locale;
+
+/**
+ * Real device telemetry for the Android APK.
+ *
+ * The web HUD calls window.JarvisNative.read() and receives JSON:
+ *   {"cpuLoad": 12.4, "gpuLoad": 8.0, "tempC": 38.2}
+ * Any value that cannot be read on the device is returned as null.
+ *
+ * Install (after `npx cap add android`), in
+ * android/app/src/main/java/com/jarvis/agent/MainActivity.java:
+ *
+ *   @Override
+ *   public void onCreate(Bundle savedInstanceState) {
+ *     super.onCreate(savedInstanceState);
+ *     getBridge().getWebView().addJavascriptInterface(
+ *         new JarvisNative(this), "JarvisNative");
+ *   }
+ */
+public class JarvisNative {
+    private final Context ctx;
+    private long lastCpuTotal = -1;
+    private long lastCpuIdle = -1;
+
+    public JarvisNative(Context context) {
+        this.ctx = context.getApplicationContext();
+    }
+
+    @JavascriptInterface
+    public String read() {
+        double cpu = cpuLoad();
+        Double gpu = gpuLoad();
+        Double temp = temperatureC();
+        return String.format(Locale.US,
+                "{\"cpuLoad\":%s,\"gpuLoad\":%s,\"tempC\":%s}",
+                num(cpu), num(gpu), num(temp));
+    }
+
+    private static String num(Double v) {
+        if (v == null || v.isNaN() || v.isInfinite()) return "null";
+        return String.format(Locale.US, "%.1f", v);
+    }
+
+    private static double clamp(double v) {
+        return Math.max(0, Math.min(100, v));
+    }
+
+    /** Real CPU load from the kernel's /proc/stat counters. */
+    private double cpuLoad() {
+        try (BufferedReader r = new BufferedReader(new FileReader("/proc/stat"))) {
+            String line = r.readLine();
+            if (line == null) return Double.NaN;
+            String[] p = line.trim().split("\\s+");
+            long idle = Long.parseLong(p[4]) + Long.parseLong(p[5]);
+            long total = 0;
+            for (int i = 1; i < p.length; i++) total += Long.parseLong(p[i]);
+
+            double pct = Double.NaN;
+            if (lastCpuTotal >= 0 && total > lastCpuTotal) {
+                long dTotal = total - lastCpuTotal;
+                long dIdle = idle - lastCpuIdle;
+                pct = clamp((1.0 - (double) dIdle / dTotal) * 100.0);
+            }
+            lastCpuTotal = total;
+            lastCpuIdle = idle;
+            return pct;
+        } catch (Exception e) {
+            return Double.NaN;
+        }
+    }
+
+    /** GPU busy percentage on drivers that expose it (Adreno/Mali/others). */
+    private Double gpuLoad() {
+        String[] paths = {
+                "/sys/class/kgsl/kgsl-3d0/gpu_busy_percentage",
+                "/sys/class/kgsl/kgsl-3d0/gpubusy",
+                "/sys/kernel/gpu/gpu_busy",
+                "/sys/class/misc/mali0/device/utilisation",
+                "/sys/devices/platform/mali.0/utilisation"
+        };
+        for (String path : paths) {
+            try (BufferedReader r = new BufferedReader(new FileReader(path))) {
+                String text = r.readLine();
+                if (text == null) continue;
+                String first = text.trim().split("\\s+")[0];
+                double v = Double.parseDouble(first);
+                // Adreno "gpubusy" reports "busy total" instead of a percent.
+                if (path.endsWith("gpubusy")) {
+                    String[] two = text.trim().split("\\s+");
+                    if (two.length >= 2) {
+                        double busy = Double.parseDouble(two[0]);
+                        double all = Double.parseDouble(two[1]);
+                        if (all > 0) return clamp(busy / all * 100.0);
+                    }
+                    continue;
+                }
+                return clamp(v <= 100 ? v : v / 10.0);
+            } catch (Exception ignored) {
+                // Try the next driver path.
+            }
+        }
+        return null;
+    }
+
+    /** Device temperature: SoC thermal zone when readable, else battery. */
+    private Double temperatureC() {
+        Double soc = null;
+        String[] zones = {
+                "/sys/class/thermal/thermal_zone0/temp",
+                "/sys/class/thermal/thermal_zone1/temp",
+                "/sys/class/thermal/thermal_zone2/temp",
+                "/sys/class/thermal/thermal_zone3/temp",
+                "/sys/devices/virtual/thermal/thermal_zone0/temp"
+        };
+        for (String path : zones) {
+            try (BufferedReader r = new BufferedReader(new FileReader(path))) {
+                String text = r.readLine();
+                if (text == null) continue;
+                double v = Double.parseDouble(text.trim());
+                double c = v > 1000 ? v / 1000.0 : v;
+                if (c > -20 && c < 120) {
+                    soc = c;
+                    break;
+                }
+            } catch (Exception ignored) {
+                // Permission denied on many devices; fall back to battery.
+            }
+        }
+        if (soc != null) return soc;
+
+        try {
+            BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
+            if (bm != null) {
+                int tenths = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_TEMPERATURE);
+                if (tenths != Integer.MIN_VALUE) return tenths / 10.0;
+            }
+        } catch (Exception ignored) {
+            // No battery temperature either.
+        }
+        return null;
+    }
+}

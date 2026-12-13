@@ -4,15 +4,15 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-13-2';
-import { AudioEngine } from './audio.js?v=2026-12-13-2';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-2';
-import { LiveTts } from './live-tts.js?v=2026-12-13-2';
+} from './store.js?v=2026-12-13-4';
+import { AudioEngine } from './audio.js?v=2026-12-13-4';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-4';
+import { LiveTts } from './live-tts.js?v=2026-12-13-4';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-13-2';
-import { HUD } from './hud.js?v=2026-12-13-2';
-import { Auth } from './auth.js?v=2026-12-13-2';
+} from './gemini-engine.js?v=2026-12-13-4';
+import { HUD } from './hud.js?v=2026-12-13-4';
+import { Auth } from './auth.js?v=2026-12-13-4';
 
 const $ = (id) => document.getElementById(id);
 

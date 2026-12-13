@@ -1,26 +1,102 @@
-# Android APK (Capacitor)
+# Android APK build (Capacitor)
 
-This is the same web app packaged as an Android app.
+The same web app packaged as an Android app. The web code is ready; the APK
+needs Android Studio on a computer (it cannot be compiled inside the phone
+workspace).
 
-## Build
-1. Install Node.js + Android Studio (SDK).
-2. In this folder:
-   ```bash
-   npm install
-   npx cap add android
-   npx cap sync android
-   npx cap open android
-   ```
-3. In Android Studio build APK/AAB.
+## 1. What you need on your computer
 
-## Permissions (for mic/voice)
-In `android/app/src/main/AndroidManifest.xml` add:
+| Item | Why |
+| --- | --- |
+| Node.js 18+ | runs Capacitor commands |
+| Android Studio (latest) + Android SDK + JDK 17/21 | compiles the APK |
+| This project folder | already contains `capacitor.config.json` and Capacitor in `package.json` |
+| A keystore file (`.jks`) | signs the release APK; keep the password safe |
+
+## 2. Build steps
+
+```bash
+cd jarvis-agent
+npm install
+npx cap add android          # only the first time
+npx cap sync android
+npx cap open android         # opens Android Studio
+```
+
+In Android Studio: **Build → Generate Signed Bundle / APK → APK → release**.
+Create or select your keystore, then build. The APK appears in
+`android/app/release/`.
+
+For a quick debug APK you can also run `cd android && ./gradlew assembleDebug`.
+
+## 3. Firebase — what is actually needed
+
+The app already uses **Firebase JS SDK** (email/password login + Firestore)
+inside the WebView. That keeps working in the APK **without** the native
+Firebase Android SDK and **without** `google-services.json`.
+
+Add native Firebase only if you later want:
+- native Google Sign-In (instead of the email/password form),
+- phone OTP without a browser,
+- push notifications (FCM).
+
+In that case: create an Android app in Firebase console with package
+`com.jarvis.agent`, download `google-services.json` into `android/app/`, and add
+the Google Services Gradle plugin. Nothing else in this app needs it.
+
+If you ever use OAuth popup/redirect login, add `https://localhost` to
+Firebase → Authentication → Settings → Authorized domains.
+
+## 4. Permissions (mic/voice)
+
+After `npx cap add android`, put these in
+`android/app/src/main/AndroidManifest.xml`:
+
 ```xml
 <uses-permission android:name="android.permission.INTERNET" />
 <uses-permission android:name="android.permission.RECORD_AUDIO" />
 <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
+<uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 ```
 
-## Background / other apps
-A normal WebView app pauses when backgrounded. For real background voice/agent across other apps, add a native Android foreground service (mic) and connect it to the web UI. This project is already prepared as a web UI; native foreground-service code is the Android-side part.
+Android 13+ asks the user for the microphone permission on first use; allow it.
+
+## 5. Background use (other apps open)
+
+A normal WebView pauses when the app goes to the background. For voice/agent
+work while other apps are open, add a native **foreground service** with a
+microphone type and a persistent notification, and let it own the mic stream.
+This is Android-side code; the web UI is already prepared for it.
+
+## 6. Real CPU / GPU / temperature in the APK
+
+A browser cannot read total CPU load, GPU load or the temperature sensor, so the
+web HUD shows measured thread/render load (values prefixed with `≈`) and `N/A`
+for temperature. **This is not fake data** — it is what the browser exposes.
+
+In the APK you can show true device values with the included bridge:
+
+1. Copy `android-native/JarvisNative.java` to
+   `android/app/src/main/java/com/jarvis/agent/JarvisNative.java`.
+2. In `MainActivity.java` (`onCreate`):
+
+   ```java
+   getBridge().getWebView().addJavascriptInterface(
+       new JarvisNative(this), "JarvisNative");
+   ```
+
+3. Rebuild. The HUD detects `window.JarvisNative`, reads real CPU load from
+   `/proc/stat`, GPU busy from the vendor sysfs path when available, and the
+   temperature from a thermal zone (battery temperature as fallback).
+
+Some phones lock thermal/GPU sysfs files; the HUD then shows `N/A` for that row
+instead of inventing a number.
+
+## 7. What was verified here
+
+- Web app boots, login works, HUD renders.
+- HUD command log scrolls inside a fixed box; dock/mic buttons no longer move
+  when the log fills.
+- No random CPU/GPU/temperature values remain.
