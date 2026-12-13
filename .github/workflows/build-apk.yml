@@ -1,0 +1,130 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [ master, main ]
+    paths:
+      - 'index.html'
+      - 'manifest.webmanifest'
+      - 'sw.js'
+      - 'css/**'
+      - 'js/**'
+      - 'android-native/**'
+      - 'capacitor.config.json'
+      - 'package.json'
+      - '.github/workflows/build-apk.yml'
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+
+      - name: Setup Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Capacitor dependencies
+        run: npm install
+
+      - name: Stage clean web directory
+        run: |
+          mkdir -p www
+          cp index.html manifest.webmanifest sw.js www/
+          cp -r css js www/
+          node -e '
+            const fs = require("fs");
+            const cfg = JSON.parse(fs.readFileSync("capacitor.config.json", "utf8"));
+            cfg.webDir = "www";
+            fs.writeFileSync("capacitor.config.json", JSON.stringify(cfg, null, 2));
+          '
+
+      - name: Add Android platform
+        run: npx cap add android
+
+      - name: Configure Android permissions and JarvisNative bridge
+        run: |
+          MANIFEST="android/app/src/main/AndroidManifest.xml"
+          node -e '
+            const fs = require("fs");
+            let xml = fs.readFileSync(process.argv[1], "utf8");
+            const perms = [
+              "android.permission.INTERNET",
+              "android.permission.RECORD_AUDIO",
+              "android.permission.MODIFY_AUDIO_SETTINGS",
+              "android.permission.POST_NOTIFICATIONS"
+            ];
+            const additions = perms
+              .filter(p => !xml.includes(p))
+              .map(p => `    <uses-permission android:name="${p}" />`)
+              .join("\n");
+            if (additions) {
+              xml = xml.replace("<application", additions + "\n\n    <application");
+              fs.writeFileSync(process.argv[1], xml);
+            }
+          ' "$MANIFEST"
+
+          mkdir -p android/app/src/main/java/com/jarvis/agent
+          cp android-native/JarvisNative.java android/app/src/main/java/com/jarvis/agent/JarvisNative.java
+
+          cat << 'EOF' > android/app/src/main/java/com/jarvis/agent/MainActivity.java
+          package com.jarvis.agent;
+
+          import android.Manifest;
+          import android.content.pm.PackageManager;
+          import android.os.Bundle;
+          import androidx.core.app.ActivityCompat;
+          import androidx.core.content.ContextCompat;
+          import com.getcapacitor.BridgeActivity;
+
+          public class MainActivity extends BridgeActivity {
+              private static final int REQ_RECORD_AUDIO = 1001;
+
+              @Override
+              public void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+                  if (getBridge() != null && getBridge().getWebView() != null) {
+                      getBridge().getWebView().addJavascriptInterface(
+                          new JarvisNative(this), "JarvisNative"
+                      );
+                  }
+                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+                          != PackageManager.PERMISSION_GRANTED) {
+                      ActivityCompat.requestPermissions(
+                          this,
+                          new String[]{Manifest.permission.RECORD_AUDIO},
+                          REQ_RECORD_AUDIO
+                      );
+                  }
+              }
+          }
+          EOF
+
+      - name: Sync Capacitor Android
+        run: npx cap sync android
+
+      - name: Build Debug APK
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk ../Jarvis-AI.apk
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Jarvis-AI-APK
+          path: Jarvis-AI.apk
+          retention-days: 30
