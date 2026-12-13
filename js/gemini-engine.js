@@ -7,9 +7,9 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-12-9';
-import { AudioEngine } from './audio.js?v=2026-12-12-9';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-12-9';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-13-1';
+import { AudioEngine } from './audio.js?v=2026-12-13-1';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-13-1';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -202,6 +202,7 @@ function buildSystemInstruction() {
 
   return `${who} ${langRule}
 ${style}
+Answer exactly what the user asked, nothing more. No filler, no unsolicited advice, no follow-up questions. Stay strictly on the user's task.
 If a tool/action is needed, do it and report the result briefly.
 ${mode.prompt}
 Time: ${new Date().toLocaleString()}.${memBlock}${taskBlock}`;
@@ -708,6 +709,21 @@ class StreamingTtsManager {
 export const GeminiTTS = new StreamingTtsManager();
 
 /* ===== GEMINI STT (gemini-3.5-transcribe) ===== */
+function sttLanguageHint() {
+  const lang = Store.getSettings().lang;
+  if (lang === 'bn') return 'The speaker speaks Bangla (Bengali).';
+  if (lang === 'en') return 'The speaker speaks English.';
+  return 'The speaker may speak Bangla or English, sometimes mixed.';
+}
+
+function cleanTranscript(raw) {
+  let out = String(raw || '').trim();
+  out = out.replace(/^(transcript|transcription|text|output)\s*[:：-]\s*/i, '');
+  out = out.replace(/^[\s"'“”‘’]+|[\s"'“”‘’]+$/g, '');
+  out = out.replace(/\s+/g, ' ').trim();
+  return out;
+}
+
 export async function transcribeWithGemini(wavBase64, mimeType = 'audio/wav') {
   const s = Store.getSettings();
   const key = cleanApiKey(s.apiKey);
@@ -735,12 +751,24 @@ export async function transcribeWithGemini(wavBase64, mimeType = 'audio/wav') {
         }
       }
     }
-    const text = out.trim();
+    const text = cleanTranscript(out);
     Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
-    return text;
+    if (text) return text;
+    // Empty transcript: fall through to the generateContent readers.
   } catch {
+    // Fall through to the generateContent readers below.
+  }
+
+  try {
     let lastErr = null;
-    const audioPrompt = 'Transcribe this audio accurately in its original language (Bangla or English). Output ONLY the transcription.';
+    const audioPrompt = [
+      'Transcribe the speech in this audio exactly as spoken, word for word.',
+      sttLanguageHint(),
+      'Keep names, numbers, and mixed Bangla/English words exactly as heard.',
+      'Do not translate, summarise, correct grammar, or add anything.',
+      'If a word is unclear, write your single best guess.',
+      'Output only the transcription text, with no labels or quotes.'
+    ].join(' ');
     const sttCandidates = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
     for (const model of sttCandidates) {
       try {
@@ -751,19 +779,24 @@ export async function transcribeWithGemini(wavBase64, mimeType = 'audio/wav') {
               { text: audioPrompt },
               { inlineData: { mimeType, data: wavBase64 } }
             ]
-          }]
+          }],
+          generationConfig: { temperature: 0, maxOutputTokens: 512 },
         }, key, false, undefined, 60000);
         const data2 = await gcRes.json();
-        const text = (data2?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+        const text = cleanTranscript((data2?.candidates?.[0]?.content?.parts || []).map(p => p.text || '').join(''));
         Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
-        return text;
+        if (text) return text;
       } catch (err2) {
         lastErr = err2;
         if (![400, 404, 429, 503].includes(err2.status)) break;
       }
     }
-    Store.updateExec(exec.id, { status: 'err', ms: Math.round(performance.now() - t0), result: friendlyApiError(lastErr) });
-    throw lastErr;
+    Store.updateExec(exec.id, { status: 'err', ms: Math.round(performance.now() - t0), result: lastErr ? friendlyApiError(lastErr) : 'Empty transcript' });
+    if (lastErr) throw lastErr;
+    return '';
+  } catch (err) {
+    Store.updateExec(exec.id, { status: 'err', ms: Math.round(performance.now() - t0), result: friendlyApiError(err) });
+    throw err;
   }
 }
 
@@ -912,8 +945,11 @@ export async function runAgentTurn(userText, hooks = {}) {
     fullText: '',
     spokenCursor: 0,
     toolHistory: [],
+    // Set when the realtime voice already spoke this turn: the text fallback
+    // may then show the words without speaking them a second time.
+    suppress: !!hooks.suppressSpeech,
     flushPending(flush) {
-      if (!s.autoSpeak) return;
+      if (this.suppress || !s.autoSpeak) return;
       const unsent = this.fullText.slice(this.spokenCursor);
       if (!unsent.trim()) return;
       if (flush) {

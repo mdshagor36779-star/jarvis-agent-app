@@ -5,10 +5,10 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-12-9';
-import { AudioEngine } from './audio.js?v=2026-12-12-9';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-12-9';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-12-9';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-13-1';
+import { AudioEngine } from './audio.js?v=2026-12-13-1';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-13-1';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-13-1';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SETUP_TIMEOUT_MS = 18000;
@@ -26,7 +26,7 @@ const LIVE_PREFERENCE = [
 // Builds the Live setup message. `attempt.reduced` drops the optional
 // language/thinking/VAD/transcription fields (used as a fallback when the
 // model rejects them).
-function buildLiveSetup(model, attempt) {
+function buildLiveSetup(model, attempt, chatMode = false) {
   const s = Store.getSettings();
   const code = liveLanguageCode();
   const setup = {
@@ -36,7 +36,7 @@ function buildLiveSetup(model, attempt) {
         responseModalities: ['AUDIO'],
       },
       systemInstruction: {
-        parts: [{ text: buildLiveInstruction() }]
+        parts: [{ text: chatMode ? buildChatInstruction() : buildLiveInstruction() }]
       },
       tools: getLiveTools(!!s.googleSearch && !liveSearchBlocked && attempt.useSearch !== false),
     }
@@ -54,17 +54,30 @@ function buildLiveSetup(model, attempt) {
     setup.setup.generationConfig.speechConfig = speechConfig;
     // Thinking adds seconds before the first word; keep it minimal.
     setup.setup.generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
-    setup.setup.inputAudioTranscription = code ? { languageCodes: [code] } : {};
-    setup.setup.outputAudioTranscription = code ? { languageCodes: [code] } : {};
+    setup.setup.inputAudioTranscription = { languageCodes: liveTranscriptionLanguages() };
+    setup.setup.outputAudioTranscription = { languageCodes: liveTranscriptionLanguages() };
     setup.setup.realtimeInputConfig = {
       automaticActivityDetection: {
-        // LOW start sensitivity ignores distant/background noise better.
+        // LOW start sensitivity ignores distant/background noise better; the
+        // longer prefix pad keeps the first word intact when speech starts.
         startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 120,
-        silenceDurationMs: 500,
+        prefixPaddingMs: 300,
+        silenceDurationMs: 600,
       }
     };
+  } else {
+    // Minimal setup: keep the persona voice and (for typed chat) the output
+    // transcript, and drop only the optional fields models often reject
+    // (language pin, thinking, VAD and input transcription).
+    setup.setup.generationConfig.speechConfig = {
+      voiceConfig: {
+        prebuiltVoiceConfig: { voiceName: resolveVoiceName(s) }
+      }
+    };
+    if (chatMode) {
+      setup.setup.outputAudioTranscription = { languageCodes: liveTranscriptionLanguages() };
+    }
   }
   return setup;
 }
@@ -81,6 +94,15 @@ function liveLanguageCode() {
   return '';
 }
 
+// Transcription hint list: in auto mode both languages are offered so the
+// recognizer stops swapping Bangla words for English ones and vice versa.
+function liveTranscriptionLanguages() {
+  const lang = Store.getSettings().lang;
+  if (lang === 'bn') return ['bn-IN'];
+  if (lang === 'en') return ['en-US'];
+  return ['bn-IN', 'en-US'];
+}
+
 function buildLiveInstruction() {
   const s = Store.getSettings();
   const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
@@ -95,7 +117,28 @@ function buildLiveInstruction() {
     ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
     : '';
 
-  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Answer in ONE short sentence first; add detail only if asked. Never read lists or markdown aloud. ${langRule}\nCurrent local time: ${new Date().toString()}.${memBlock}`;
+  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Answer only what was asked: one short sentence first, then detail only if the user asks. No greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule}\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
+}
+
+function buildChatInstruction() {
+  const s = Store.getSettings();
+  const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
+  const langRule = s.lang === 'en'
+    ? 'LANGUAGE RULE: Answer in clear English. Never answer in Bangla.'
+    : s.lang === 'auto'
+      ? 'LANGUAGE RULE: Answer in the same language as the user\'s message. Never mix two languages in one sentence.'
+      : 'LANGUAGE RULE: Answer in clear, natural Bangla (bn-IN). If the user writes fully in English, answer in English; otherwise answer in Bangla. Never mix languages in one sentence.';
+
+  const mems = Store.getMemories();
+  const memBlock = mems.length
+    ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
+    : '';
+
+  return `${mode.prompt}
+You are replying to a typed chat message. Give the direct answer first, in 1-3 short sentences unless the user asks for detail. No greeting, no filler, no repeating the question, no extra suggestions, no offers of help. Never invent facts; if you are unsure, say so plainly. Stay strictly on the user's task.
+The reply is spoken aloud at the same time, so write clean, natural sentences (no markdown tables, no code blocks in normal answers).
+${langRule}
+Current local time: ${new Date().toString()}.${memBlock}`;
 }
 
 async function resolveLiveModel(preferred) {
@@ -120,6 +163,7 @@ function isModelProblem(err) {
 export class GeminiLiveSession {
   constructor(callbacks = {}) {
     this.cb = callbacks;
+    this.chatMode = !!callbacks.chatMode;
     this.ws = null;
     this.ready = false;
     this.closed = false;
@@ -157,7 +201,7 @@ export class GeminiLiveSession {
       }, setupMs);
 
       this.ws.onopen = () => {
-        this.ws.send(JSON.stringify(buildLiveSetup(this.model, attempt)));
+        this.ws.send(JSON.stringify(buildLiveSetup(this.model, attempt, this.chatMode)));
       };
 
       this.ws.onerror = () => {
@@ -210,12 +254,13 @@ export class GeminiLiveSession {
     });
   }
 
-  async start() {
+  async start(opts = {}) {
+    const wantMic = opts.mic !== false;
     const s = Store.getSettings();
     const apiKey = cleanApiKey(s.apiKey);
     if (!apiKey) throw new Error('No Gemini API key. Open Settings and add your key.');
 
-    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    if (wantMic && (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia)) {
       throw new Error('Microphone is not available in this browser context. Open the app over HTTPS.');
     }
 
@@ -305,28 +350,30 @@ export class GeminiLiveSession {
       });
     }
 
-    try {
-      await AudioEngine.startMicStream((b64) => {
-        if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-        // Half-duplex: while the phone speaker is playing, the mic would pick
-        // up JARVIS itself and the server cut/replied to its own voice
-        // (garbled Bangla+English). Keep the mic open only in the gaps.
-        const nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now());
-        if (AudioEngine.isPlaying() || nowMs - this._lastOutputAt < 260) return;
-        this.ws.send(JSON.stringify({
-          realtimeInput: {
-            audio: {
-              data: b64,
-              mimeType: 'audio/pcm;rate=16000'
+    if (wantMic) {
+      try {
+        await AudioEngine.startMicStream((b64) => {
+          if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+          // Half-duplex: while the phone speaker is playing, the mic would pick
+          // up JARVIS itself and the server cut/replied to its own voice
+          // (garbled Bangla+English). Keep the mic open only in the gaps.
+          const nowMs = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+          if (AudioEngine.isPlaying() || nowMs - this._lastOutputAt < 260) return;
+          this.ws.send(JSON.stringify({
+            realtimeInput: {
+              audio: {
+                data: b64,
+                mimeType: 'audio/pcm;rate=16000'
+              }
             }
-          }
-        }));
-      });
-      this.micActive = true;
-      if (this.cb.onMicActive) this.cb.onMicActive(true);
-    } catch (err) {
-      await this.stop();
-      throw err;
+          }));
+        });
+        this.micActive = true;
+        if (this.cb.onMicActive) this.cb.onMicActive(true);
+      } catch (err) {
+        await this.stop();
+        throw err;
+      }
     }
   }
 
@@ -404,6 +451,19 @@ export class GeminiLiveSession {
         turns: [{ role: 'user', parts: [{ text }] }],
         turnComplete: true,
       }
+    }));
+    return true;
+  }
+
+  // Typed chat turn: audio and text come back from the same realtime model,
+  // so the reply is spoken while the transcript appears in the chat.
+  sendChatTurn(text, historyTurns = []) {
+    if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) return false;
+    const turns = Array.isArray(historyTurns) && historyTurns.length
+      ? [...historyTurns, { role: 'user', parts: [{ text }] }]
+      : [{ role: 'user', parts: [{ text }] }];
+    this.ws.send(JSON.stringify({
+      clientContent: { turns, turnComplete: true }
     }));
     return true;
   }
