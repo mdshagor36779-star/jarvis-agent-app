@@ -1,6 +1,8 @@
 package com.jarvis.agent;
 
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.os.BatteryManager;
 import android.webkit.JavascriptInterface;
 
@@ -137,9 +139,9 @@ public class JarvisNative {
         if (soc != null) return soc;
 
         try {
-            BatteryManager bm = (BatteryManager) ctx.getSystemService(Context.BATTERY_SERVICE);
-            if (bm != null) {
-                int tenths = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_TEMPERATURE);
+            Intent bat = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+            if (bat != null) {
+                int tenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
                 if (tenths != Integer.MIN_VALUE) return tenths / 10.0;
             }
         } catch (Exception ignored) {
