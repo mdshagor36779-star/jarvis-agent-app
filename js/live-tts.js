@@ -7,9 +7,9 @@
  * JARVIS / MYRAA voice as a live call and never goes silent.
  */
 
-import { Store, resolveVoiceName } from './store.js?v=2026-12-13-4';
-import { AudioEngine } from './audio.js?v=2026-12-13-4';
-import { cleanApiKey } from './gemini-engine.js?v=2026-12-13-4';
+import { Store, resolveVoiceName } from './store.js?v=2026-12-13-5';
+import { AudioEngine } from './audio.js?v=2026-12-13-5';
+import { cleanApiKey } from './gemini-engine.js?v=2026-12-13-5';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const CONNECT_TIMEOUT_MS = 9000;
@@ -157,28 +157,38 @@ class LiveTtsBridge {
         if (sc.modelTurn?.parts) {
           for (const part of sc.modelTurn.parts) {
             if (part.inlineData?.data) {
-              AudioEngine.enqueuePcmBase64(part.inlineData.data, 24000);
+              const cur = this._current;
+              AudioEngine.enqueuePcmBase64(part.inlineData.data, 24000, (info) => {
+                if (!cur) return;
+                cur.totalDurationMs += info.durationMs || 0;
+                if (!cur.started) {
+                  cur.started = true;
+                  if (typeof cur.onAudioStart === 'function') {
+                    try { cur.onAudioStart(info); } catch {}
+                  }
+                }
+              });
             }
           }
         }
         if (sc.turnComplete && this._current) {
           this._current.turnDone = true;
-          this._current.resolve();
+          this._current.resolve(this._current.totalDurationMs);
         }
       };
     });
   }
 
-  async speak(text) {
+  preconnect() {
+    this._connect().catch(() => {});
+  }
+
+  speak(text, opts = {}) {
     const clean = String(text || '').trim();
-    if (!clean) return;
-    this._queue.push(clean);
-    if (!this._busy) this._drain().catch(() => {});
-    // Wait for this particular text to be spoken (best effort; callers do not
-    // need exact timing, they only need to know it started).
-    return new Promise((resolve) => {
-      this._waiters = this._waiters || [];
-      this._waiters.push(resolve);
+    if (!clean) return Promise.resolve();
+    return new Promise((resolve, reject) => {
+      this._queue.push({ text: clean, opts, resolve, reject });
+      if (!this._busy) this._drain();
     });
   }
 
@@ -187,48 +197,44 @@ class LiveTtsBridge {
     clearTimeout(this._idleTimer);
     try { await AudioEngine.unlock(); } catch {}
     while (this._queue.length) {
-      const text = this._queue.shift();
+      const item = this._queue.shift();
       try {
         await this._connect();
-        const turn = this._speakOne(text);
+        const turn = this._speakOne(item.text, item.opts);
         this._current = turn;
-        await turn.promise;
+        const dur = await turn.promise;
+        try { item.resolve(dur); } catch {}
       } catch (err) {
-        // Drop the rest: the caller falls back to another voice.
-        this._queue.length = 0;
         this.close();
-        this._flushWaiters(99);
+        try { item.reject(err); } catch {}
+        while (this._queue.length) {
+          const rest = this._queue.shift();
+          try { rest.reject(err); } catch {}
+        }
         this._busy = false;
-        throw err;
+        return;
       }
-      this._flushWaiters(1);
     }
     this._busy = false;
     this._current = null;
     this._setIdleClose();
   }
 
-  _speakOne(text) {
+  _speakOne(text, opts = {}) {
     let settle;
     let rejectFn;
     const promise = new Promise((resolve, reject) => {
       settle = resolve;
       rejectFn = reject;
     });
-    const turn = { promise, resolve: () => {}, reject: () => {} };
-    turn.resolve = () => {
-      clearTimeout(timer);
-      const run = async () => {
-        // Let the queued PCM actually play before the next sentence.
-        const end = Date.now() + 12000;
-        while (AudioEngine.isPlaying() && Date.now() < end) {
-          await new Promise(r => setTimeout(r, 100));
-        }
-        settle();
-      };
-      run();
+    const turn = {
+      promise,
+      started: false,
+      totalDurationMs: 0,
+      onAudioStart: opts.onAudioStart || null,
+      resolve: (dur) => { clearTimeout(timer); settle(dur); },
+      reject: (err) => { clearTimeout(timer); rejectFn(err); }
     };
-    turn.reject = (err) => { clearTimeout(timer); rejectFn(err); };
     const timer = setTimeout(() => turn.reject(new Error('Realtime voice timed out.')), UTTERANCE_TIMEOUT_MS);
 
     try {
@@ -244,23 +250,18 @@ class LiveTtsBridge {
     return turn;
   }
 
-  _flushWaiters(count = 1) {
-    const list = this._waiters || [];
-    for (let i = 0; i < count && list.length; i++) {
-      try { list.shift()(); } catch {}
-    }
-  }
-
   close() {
     this._closedByUs = true;
     clearTimeout(this._idleTimer);
     this.ready = false;
-    this._queue.length = 0;
+    while (this._queue.length) {
+      const item = this._queue.shift();
+      try { item.resolve(0); } catch {}
+    }
     if (this.ws) {
       try { this.ws.close(1000, 'Idle'); } catch {}
       this.ws = null;
     }
-    this._flushWaiters(99);
     this._busy = false;
     this._current = null;
   }

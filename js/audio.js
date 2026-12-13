@@ -229,7 +229,7 @@ export const AudioEngine = {
     return () => onIdleCallbacks.delete(fn);
   },
 
-  enqueuePcmBase64(b64, sampleRate = 24000) {
+  enqueuePcmBase64(b64, sampleRate = 24000, onSchedule = null) {
     if (!b64) return;
     const ctx = ensurePlayContext();
     const bytes = base64ToBytes(b64);
@@ -249,12 +249,14 @@ export const AudioEngine = {
       gain.connect(outAnalyser);
 
       const now = ctx.currentTime;
-      if (nextPlayTime < now + 0.02) {
-        nextPlayTime = now + 0.06;
+      if (nextPlayTime < now + 0.015) {
+        nextPlayTime = now + 0.025;
       }
       const startAt = nextPlayTime;
       const endAt = startAt + audioBuf.duration;
-      const fade = Math.min(0.03, audioBuf.duration / 4);
+      const delayMs = Math.max(0, (startAt - now) * 1000);
+      const durationMs = audioBuf.duration * 1000;
+      const fade = Math.min(0.02, audioBuf.duration / 4);
       gain.gain.setValueAtTime(0.0001, startAt);
       gain.gain.linearRampToValueAtTime(1, startAt + fade);
       gain.gain.setValueAtTime(1, Math.max(startAt + fade, endAt - fade));
@@ -271,6 +273,9 @@ export const AudioEngine = {
       };
       src.start(startAt);
       try { src.stop(endAt + 0.04); } catch { /* ignore */ }
+      if (typeof onSchedule === 'function') {
+        try { onSchedule({ delayMs, durationMs }); } catch { /* ignore */ }
+      }
     };
 
     if (isWav) {

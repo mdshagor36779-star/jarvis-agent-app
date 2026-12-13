@@ -7,9 +7,9 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-13-4';
-import { AudioEngine } from './audio.js?v=2026-12-13-4';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-13-4';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-13-5';
+import { AudioEngine } from './audio.js?v=2026-12-13-5';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-13-5';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -408,25 +408,42 @@ class StreamingTtsManager {
     this.ctrl = null;
     this.onStateChange = null;
     this.onError = null;
+    this._activeUtterance = null;
+    this._needsCancelDelay = false;
   }
 
   stop() {
     this.epoch++;
-    this.queue = [];
+    const dropped = this.queue.splice(0);
+    for (const item of dropped) {
+      try { item?.cb?.onEnd?.(); } catch {}
+    }
+    this._activeUtterance = null;
     if (this.ctrl) {
       try { this.ctrl.abort(); } catch { /* ignore */ }
       this.ctrl = null;
     }
-    try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch {}
+    try {
+      if (window.speechSynthesis && (window.speechSynthesis.speaking || window.speechSynthesis.pending)) {
+        window.speechSynthesis.cancel();
+        this._needsCancelDelay = true;
+      }
+    } catch {}
+    if (typeof this.liveStop === 'function') {
+      try { this.liveStop(); } catch {}
+    }
     AudioEngine.interruptPlayback();
     this.running = false;
     if (this.onStateChange) this.onStateChange(false);
   }
 
-  enqueue(rawText) {
+  enqueue(rawText, cb = null) {
     const text = cleanForSpeech(rawText);
-    if (!text) return;
-    this.queue.push(text);
+    if (!text) {
+      try { cb?.onEnd?.(); } catch {}
+      return;
+    }
+    this.queue.push({ text, cb });
     if (!this.running) {
       this._drain(this.epoch);
     }
@@ -487,85 +504,100 @@ class StreamingTtsManager {
     if (this.onStateChange) this.onStateChange(true);
     await AudioEngine.unlock();
 
-    // Browser speech is instant and free: always use it when available.
-    // ttsEngine='gemini' forces the Gemini voice; anything else prefers device.
     const hasBrowserTts = typeof window !== 'undefined' && !!window.speechSynthesis && !!window.SpeechSynthesisUtterance;
-    let preferBrowser = s.ttsEngine === 'gemini' ? false : (s.ttsEngine === 'browser' || hasBrowserTts);
+    let preferBrowser = s.ttsEngine === 'browser' ? hasBrowserTts
+      : s.ttsEngine === 'gemini' ? false
+      : hasBrowserTts;
     let geminiBlocked = !key
       || Date.now() < (Number(s.ttsQuotaUntil) || 0)
       || this._ttsBudgetLeft(s) <= 0;
-    let liveTtsOk = typeof this.liveSpeak === 'function';
+    let liveTtsOk = typeof this.liveSpeak === 'function' && !!key;
 
-    while (this.epoch === myEpoch) {
-      if (!this.queue.length) {
-        // Grace period: streaming may enqueue the next sentence shortly.
-        const graceEnd = Date.now() + 900;
-        while (!this.queue.length && this.epoch === myEpoch && Date.now() < graceEnd) {
-          await new Promise(r => setTimeout(r, 80));
-        }
-        if (!this.queue.length || this.epoch !== myEpoch) break;
+    while (this.epoch === myEpoch && this.queue.length) {
+      const item = this.queue.shift();
+      const text = item?.text || '';
+      const cb = item?.cb || null;
+      if (!text) {
+        try { cb?.onEnd?.(); } catch {}
+        continue;
       }
-
-      // Fast path: browser speechSynthesis (instant, no network, no quota).
-      if (preferBrowser && hasBrowserTts) {
-        const sentence = this.queue.shift();
-        try { await this._browserSpeakAsync(sentence); continue; } catch {}
-      }
-
-      // Gemini TTS: one merged request per turn keeps the free quota alive.
-      const text = await this._collect(this.queue.shift() || '', myEpoch);
-      if (!text) continue;
 
       let played = false;
       let lastErr = null;
-      if (!geminiBlocked) {
+
+      // 1. Instant Browser TTS when preferred & voice exists for this language
+      if (preferBrowser && hasBrowserTts) {
         try {
-          await this._streamSentence(text, s, key, myEpoch);
+          await this._browserSpeakAsync(text, cb);
           played = true;
-          this._countTtsUse();
         } catch (err) {
-          lastErr = err;
-          if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+          if (err?.message === 'NO_LANG_VOICE' || err?.message === 'TTS_START_TIMEOUT') {
+            preferBrowser = false; // switch seamlessly to Gemini/Live neural voice
+          }
         }
       }
       if (played) continue;
 
-      if (lastErr?.status === 429) {
-        // Quota is gone for the day: stop calling Gemini and switch to the
-        // device voice. Only log once; no repeated error popups.
-        geminiBlocked = true;
-        preferBrowser = hasBrowserTts;
-        this._markQuotaExhausted();
-        if (this.onQuota) { try { this.onQuota(); } catch {} }
-      }
-
-      // Realtime voice fallback: when the TTS quota is gone, speak the reply
-      // through the realtime voice model so chat keeps the same JARVIS /
-      // MYRAA voice instead of going silent.
-      if (!played && text && liveTtsOk) {
+      // 2. Low-latency Realtime WebSocket voice (same JARVIS/MYRAA voice, no REST lag)
+      if (!played && liveTtsOk) {
         try {
-          await this.liveSpeak(text);
+          await this.liveSpeak(text, {
+            onAudioStart: (info) => {
+              try { cb?.onStart?.({ delayMs: info?.delayMs || 0, durationMs: info?.durationMs || Math.max(900, text.length * 68), text }); } catch {}
+            }
+          });
+          try { cb?.onEnd?.(); } catch {}
           played = true;
         } catch (err) {
           if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
           liveTtsOk = false;
         }
       }
+      if (played) continue;
 
-      if (hasBrowserTts && text) {
-        try { await this._browserSpeakAsync(text); continue; } catch {}
+      // 3. Gemini REST TTS fallback
+      if (!played && !geminiBlocked) {
+        try {
+          await this._streamSentence(text, s, key, myEpoch, cb);
+          played = true;
+          this._countTtsUse();
+        } catch (err) {
+          lastErr = err;
+          if (err?.name === 'AbortError' || this.epoch !== myEpoch) break;
+          if (lastErr?.status === 429) {
+            geminiBlocked = true;
+            this._markQuotaExhausted();
+            if (this.onQuota) { try { this.onQuota(); } catch {} }
+          }
+        }
       }
-      if (lastErr && lastErr.status !== 429 && this.epoch === myEpoch && this.onError) {
-        try { this.onError(lastErr); } catch {}
+      if (played) continue;
+
+      // 4. Final fallback: browser TTS even if start was slow
+      if (hasBrowserTts) {
+        try {
+          await this._browserSpeakAsync(text, cb);
+          played = true;
+        } catch {}
+      }
+
+      if (!played) {
+        try { cb?.onEnd?.(); } catch {}
+        if (lastErr && lastErr.status !== 429 && this.epoch === myEpoch && this.onError) {
+          try { this.onError(lastErr); } catch {}
+        }
       }
     }
+
     if (this.epoch === myEpoch) {
-      // Wait for queued PCM audio to actually finish before reporting idle.
       const waitEnd = Date.now() + 30000;
-      while (this.epoch === myEpoch && (AudioEngine.isPlaying() || (window.speechSynthesis && window.speechSynthesis.speaking)) && Date.now() < waitEnd) {
-        await new Promise(r => setTimeout(r, 120));
+      while (this.epoch === myEpoch && !this.queue.length && (AudioEngine.isPlaying() || (window.speechSynthesis && window.speechSynthesis.speaking)) && Date.now() < waitEnd) {
+        await new Promise(r => setTimeout(r, 90));
       }
-      if (this.epoch === myEpoch) await new Promise(r => setTimeout(r, 120));
+      if (this.epoch === myEpoch && this.queue.length) {
+        this._drain(myEpoch);
+        return;
+      }
       if (this.epoch === myEpoch) {
         this.running = false;
         if (this.onStateChange) this.onStateChange(false);
@@ -575,11 +607,10 @@ class StreamingTtsManager {
     }
   }
 
-  async _streamSentence(text, settings, key, myEpoch) {
+  async _streamSentence(text, settings, key, myEpoch, cb = null) {
     this.ctrl = new AbortController();
     const preferred = settings.ttsModel || 'gemini-3.8-flash-tts';
     const voice = resolveVoiceName(settings);
-    // Fallback list: avoid preview models that hang on some keys.
     const candidates = [preferred, 'gemini-3.8-flash-tts', 'gemini-3.8-flash-lite-tts']
       .filter((v, i, a) => v && a.indexOf(v) === i);
 
@@ -587,9 +618,8 @@ class StreamingTtsManager {
     const started = Date.now();
     for (const ttsModel of candidates) {
       if (this.epoch !== myEpoch) throw Object.assign(new Error('aborted'), { name: 'AbortError' });
-      if (Date.now() - started > 15000) break; // total budget per sentence
+      if (Date.now() - started > 15000) break;
 
-      // Try GenerateContent TTS first (single response, reliable).
       try {
         const gcRes = await postGenerateContent(ttsModel, {
           contents: [{ role: 'user', parts: [{ text }] }],
@@ -602,25 +632,26 @@ class StreamingTtsManager {
         const gcData = await gcRes.json();
         const parts = gcData?.candidates?.[0]?.content?.parts || [];
         let played = false;
+        let firstChunk = true;
         for (const p of parts) {
           if (p.inlineData?.data && this.epoch === myEpoch) {
             played = true;
-            AudioEngine.enqueuePcmBase64(p.inlineData.data, 24000);
+            AudioEngine.enqueuePcmBase64(p.inlineData.data, 24000, (info) => {
+              if (firstChunk) {
+                firstChunk = false;
+                try { cb?.onStart?.({ delayMs: info?.delayMs || 0, durationMs: info?.durationMs || Math.max(800, text.length * 68), text }); } catch {}
+              }
+            });
           }
         }
         if (played) {
-          // Remember the working model for next time (no settings spam).
+          try { cb?.onEnd?.(); } catch {}
           if (ttsModel !== preferred) { try { Store.updateSettings({ ttsModel }); } catch {} }
           return;
         }
       } catch (err) {
         lastErr = err;
         if (err?.name === 'AbortError' || this.epoch !== myEpoch) throw err;
-        // try next model on quota/404/timeout/5xx
-        if ([429, 404, 400, 403, 500, 503].includes(err?.status) || err?.name === 'TimeoutError') {
-          continue;
-        }
-        // other errors: still try next candidate
         continue;
       }
     }
@@ -663,40 +694,77 @@ class StreamingTtsManager {
     } catch { return null; }
   }
 
-  async _browserSpeakAsync(text) {
+  async _browserSpeakAsync(text, cb = null) {
     if (!window.speechSynthesis || !window.SpeechSynthesisUtterance) {
       throw new Error('NO_BROWSER_TTS');
     }
-    // Some browsers load voices async.
-    try {
-      if (window.speechSynthesis.getVoices().length === 0) {
-        window.speechSynthesis.getVoices();
-      }
-    } catch {}
-    return new Promise((resolve) => {
+    if (this._needsCancelDelay) {
+      this._needsCancelDelay = false;
+      await new Promise(r => setTimeout(r, 40));
+    }
+    let voices = [];
+    try { voices = window.speechSynthesis.getVoices() || []; } catch {}
+    const isBn = /[\u0980-\u09FF]/.test(text);
+    const targetLang = isBn ? 'bn-BD' : 'en-US';
+    if (isBn && voices.length && !voices.some(v => /^bn/i.test(v.lang || ''))) {
+      throw new Error('NO_LANG_VOICE');
+    }
+
+    return new Promise((resolve, reject) => {
       try {
-        const u = new SpeechSynthesisUtterance(text);
-        const isBn = /[\u0980-\u09FF]/.test(text);
-        u.lang = isBn ? 'bn-IN' : 'en-US';
-        const v = this._pickBrowserVoice(u.lang);
-        if (v) u.voice = v;
+        const u = new window.SpeechSynthesisUtterance(text);
+        this._activeUtterance = u;
+        u.lang = targetLang;
+        const v = this._pickBrowserVoice(targetLang);
+        if (v) {
+          u.voice = v;
+          if (v.lang) u.lang = v.lang;
+        }
         const persona = (Store.getSettings().voicePersona || 'jarvis').toLowerCase();
         if (persona === 'myraa') {
-          u.rate = 1.0;
+          u.rate = 1.02;
           u.pitch = 1.05;
         } else {
-          u.rate = 0.95;
-          u.pitch = 0.72; // deeper, Jarvis-like
+          u.rate = 0.98;
+          u.pitch = 0.78;
         }
         u.volume = 1;
+        let started = false;
         let done = false;
-        const finish = () => { if (done) return; done = true; resolve(); };
+        const startWatch = setTimeout(() => {
+          if (!started && !done) {
+            done = true;
+            this._activeUtterance = null;
+            try { window.speechSynthesis.cancel(); } catch {}
+            reject(new Error('TTS_START_TIMEOUT'));
+          }
+        }, 700);
+        const safetyEnd = setTimeout(() => finish(), Math.max(4500, text.length * 140));
+        const finish = () => {
+          if (done) return;
+          done = true;
+          clearTimeout(startWatch);
+          clearTimeout(safetyEnd);
+          this._activeUtterance = null;
+          try { cb?.onEnd?.(); } catch {}
+          resolve();
+        };
+        u.onstart = () => {
+          started = true;
+          clearTimeout(startWatch);
+          try { cb?.onStart?.({ delayMs: 0, durationMs: Math.max(550, text.length * 64), text }); } catch {}
+        };
+        u.onboundary = (e) => {
+          if (typeof e?.charIndex === 'number') {
+            try { cb?.onBoundary?.(e.charIndex); } catch {}
+          }
+        };
         u.onend = finish;
         u.onerror = finish;
-        setTimeout(finish, Math.max(4000, text.length * 130));
         window.speechSynthesis.speak(u);
-      } catch {
-        resolve();
+      } catch (err) {
+        this._activeUtterance = null;
+        reject(err);
       }
     });
   }
@@ -950,27 +1018,44 @@ export async function runAgentTurn(userText, hooks = {}) {
     suppress: !!hooks.suppressSpeech,
     flushPending(flush) {
       if (this.suppress || !s.autoSpeak) return;
-      const unsent = this.fullText.slice(this.spokenCursor);
-      if (!unsent.trim()) return;
-      if (flush) {
-        GeminiTTS.enqueue(unsent);
-        this.spokenCursor = this.fullText.length;
-        return;
-      }
-      // Prefer sentence boundaries; fall back to comma/colon for faster first audio.
-      let match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
-      if (!match) match = unsent.match(/^([\s\S]*?[,:;\u2014])(\s+|$)/);
-      const minLen = this.spokenCursor === 0 ? 18 : 28;
-      if (match && match[1].trim().length >= minLen) {
-        GeminiTTS.enqueue(match[1]);
-        this.spokenCursor += match[0].length;
-      } else if (unsent.trim().length >= 140) {
-        // Force-flush long text with no punctuation so voice doesn't lag behind.
-        const cut = unsent.slice(0, 140);
-        const lastSpace = cut.lastIndexOf(' ');
-        const chunk = lastSpace > 40 ? cut.slice(0, lastSpace) : cut;
-        GeminiTTS.enqueue(chunk);
-        this.spokenCursor += chunk.length;
+      const emitPhrase = (rawChunk, advanceBy) => {
+        const startOffset = this.spokenCursor;
+        const endOffset = startOffset + advanceBy;
+        this.spokenCursor = endOffset;
+        if (typeof hooks.onSpeakPhrase === 'function') {
+          hooks.onSpeakPhrase(rawChunk, startOffset, endOffset);
+        } else {
+          GeminiTTS.enqueue(rawChunk);
+        }
+      };
+
+      while (true) {
+        const unsent = this.fullText.slice(this.spokenCursor);
+        if (!unsent.trim()) break;
+        if (flush) {
+          emitPhrase(unsent, unsent.length);
+          break;
+        }
+        const isFirst = this.spokenCursor === 0;
+        // Flush fast on punctuation or short word-group boundaries so speech
+        // begins immediately alongside the first words appearing on screen.
+        let match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
+        if (!match) match = unsent.match(/^([\s\S]*?[,:;\u2014])(\s+|$)/);
+        const minPunct = isFirst ? 5 : 10;
+        if (match && match[1].trim().length >= minPunct) {
+          emitPhrase(match[1], match[0].length);
+          continue;
+        }
+        const maxNoPunct = isFirst ? 22 : 42;
+        if (unsent.trim().length >= maxNoPunct) {
+          const cut = unsent.slice(0, maxNoPunct);
+          const lastSpace = cut.lastIndexOf(' ');
+          if (lastSpace > 4) {
+            emitPhrase(cut.slice(0, lastSpace), lastSpace + 1);
+            continue;
+          }
+        }
+        break;
       }
     }
   };

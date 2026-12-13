@@ -4,15 +4,15 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-13-4';
-import { AudioEngine } from './audio.js?v=2026-12-13-4';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-4';
-import { LiveTts } from './live-tts.js?v=2026-12-13-4';
+} from './store.js?v=2026-12-13-5';
+import { AudioEngine } from './audio.js?v=2026-12-13-5';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-5';
+import { LiveTts } from './live-tts.js?v=2026-12-13-5';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-13-4';
-import { HUD } from './hud.js?v=2026-12-13-4';
-import { Auth } from './auth.js?v=2026-12-13-4';
+} from './gemini-engine.js?v=2026-12-13-5';
+import { HUD } from './hud.js?v=2026-12-13-5';
+import { Auth } from './auth.js?v=2026-12-13-5';
 
 const $ = (id) => document.getElementById(id);
 
@@ -191,11 +191,12 @@ function renderChatMessages() {
     const retryBtn = (m.role === 'error')
       ? `<button type="button" class="mini-act" data-act="retry" data-id="${m.id}">RETRY</button>`
       : '';
+    const displayText = (activeSync && activeSync.id === m.id) ? activeSync.renderer.getDisplayedText() : m.text;
     return `<div class="msg-row ${m.role}" data-id="${m.id}">
       <div class="bub">
         <div class="who"><span>${who}</span><span>${formatTime(m.ts)}</span></div>
         ${toolsHtml}
-        <div class="txt">${escapeHtml(m.text)}</div>
+        <div class="txt">${escapeHtml(displayText)}</div>
         <div class="bub-foot">
           ${speakBtn}
           ${retryBtn}
@@ -204,13 +205,6 @@ function renderChatMessages() {
     </div>`;
   }).join('');
 
-  if (isChatBusy) {
-    const typing = document.createElement('div');
-    typing.className = 'msg-row assistant';
-    typing.id = 'typingRow';
-    typing.innerHTML = '<div class="bub"><div class="typing-dots"><i></i><i></i><i></i></div></div>';
-    listEl.appendChild(typing);
-  }
   listEl.scrollTop = listEl.scrollHeight;
 }
 
@@ -359,6 +353,142 @@ async function runChatLiveTurn(text, hooks) {
   return { text: chatLiveText.trim(), tools: chatLiveTools, audioPlayed: chatLiveAudioPlayed };
 }
 
+let activeSync = null;
+
+function createSyncStreamRenderer(assistantMsgId, autoSpeak) {
+  let latestFull = '';
+  let revealedLen = 0;
+  let activeTimer = null;
+  let closed = false;
+  const wordSteps = [];
+
+  const paint = (text) => {
+    const row = $('msgList')?.querySelector(`[data-id="${assistantMsgId}"] .txt`);
+    if (row) {
+      row.textContent = text || '…';
+      $('msgList').scrollTop = $('msgList').scrollHeight;
+    }
+  };
+
+  const revealUpTo = (len) => {
+    if (closed) return;
+    const clamped = Math.min(latestFull.length, Math.max(revealedLen, len));
+    if (clamped <= revealedLen && revealedLen > 0) return;
+    revealedLen = clamped;
+    paint(latestFull.slice(0, revealedLen));
+  };
+
+  const revealWordsOver = (startOffset, endOffset, durationMs) => {
+    clearInterval(activeTimer);
+    activeTimer = null;
+    const slice = latestFull.slice(startOffset, endOffset);
+    if (!slice) { revealUpTo(endOffset); return; }
+
+    // Collect word-end offsets relative to startOffset
+    const ends = [];
+    const re = /\S+\s*/g;
+    let m;
+    while ((m = re.exec(slice)) !== null) {
+      ends.push(startOffset + m.index + m[0].length);
+    }
+    if (!ends.length) ends.push(endOffset);
+
+    // Reveal the first word immediately as the voice begins speaking
+    let idx = 0;
+    revealUpTo(ends[0]);
+    if (ends.length === 1) return;
+
+    const stepMs = Math.max(45, Math.min(280, Math.round((durationMs * 0.9) / ends.length)));
+    activeTimer = setInterval(() => {
+      if (closed) { clearInterval(activeTimer); activeTimer = null; return; }
+      idx++;
+      if (idx >= ends.length) {
+        clearInterval(activeTimer);
+        activeTimer = null;
+        revealUpTo(endOffset);
+      } else {
+        revealUpTo(ends[idx]);
+      }
+    }, stepMs);
+  };
+
+  return {
+    getDisplayedText() {
+      return autoSpeak ? (latestFull.slice(0, revealedLen) || '…') : (latestFull || '…');
+    },
+    onDelta(partial) {
+      latestFull = String(partial || '');
+      if (!autoSpeak) {
+        revealedLen = latestFull.length;
+        paint(latestFull);
+      }
+    },
+    onSpeakPhrase(rawChunk, startOffset, endOffset) {
+      if (!autoSpeak) return;
+      let started = false;
+      let watchdog = setTimeout(() => {
+        if (!started && !closed) {
+          started = true;
+          revealWordsOver(startOffset, endOffset, Math.max(450, rawChunk.length * 48));
+        }
+      }, 850);
+
+      const startPhrase = (delayMs, durationMs) => {
+        const go = () => {
+          if (started || closed) return;
+          started = true;
+          clearTimeout(watchdog);
+          revealWordsOver(startOffset, endOffset, durationMs);
+        };
+        if (delayMs > 20) setTimeout(go, Math.min(delayMs, 600));
+        else go();
+      };
+
+      wordSteps.push({ startOffset, endOffset });
+      GeminiTTS.enqueue(rawChunk, {
+        onStart: (info) => {
+          clearTimeout(watchdog);
+          startPhrase(info?.delayMs || 0, info?.durationMs || Math.max(500, rawChunk.length * 60));
+        },
+        onBoundary: (charIndex) => {
+          if (closed) return;
+          clearTimeout(watchdog);
+          started = true;
+          clearInterval(activeTimer);
+          activeTimer = null;
+          const localSlice = latestFull.slice(startOffset, endOffset);
+          const rest = localSlice.slice(charIndex);
+          const m = rest.match(/^\S*\s*/);
+          const wordEnd = startOffset + charIndex + (m ? m[0].length : 1);
+          revealUpTo(Math.min(endOffset, wordEnd));
+        },
+        onEnd: () => {
+          clearTimeout(watchdog);
+          clearInterval(activeTimer);
+          activeTimer = null;
+          if (!closed) revealUpTo(endOffset);
+        }
+      });
+    },
+    finish(finalText) {
+      latestFull = String(finalText || latestFull || '');
+      if (!autoSpeak) {
+        closed = true;
+        clearInterval(activeTimer);
+        revealedLen = latestFull.length;
+        paint(latestFull);
+      }
+    },
+    forceComplete() {
+      closed = true;
+      clearInterval(activeTimer);
+      activeTimer = null;
+      revealedLen = latestFull.length;
+      paint(latestFull);
+    }
+  };
+}
+
 async function submitChatText(rawText) {
   const text = String(rawText || '').trim();
   if (!text || isChatBusy) return;
@@ -421,25 +551,23 @@ async function submitChatText(rawText) {
   renderChatMessages();
   updateChatHeaderControls();
   setChatStatus('loading');
-  HUD.log(`[RUN] AI PROCESSING (${s.autoSpeak ? 'REALTIME ' + (s.liveModel || 'LIVE') : s.coreModel})`, 'dim');
+  HUD.log(`[RUN] AI PROCESSING (${s.coreModel})`, 'dim');
 
   const assistantMsg = Store.addMessage({ role: 'assistant', text: '…', tools: [] });
   currentAbortCtrl = new AbortController();
+  const syncRenderer = createSyncStreamRenderer(assistantMsg.id, !!s.autoSpeak);
+  activeSync = { id: assistantMsg.id, renderer: syncRenderer };
 
   const hooks = {
     signal: currentAbortCtrl.signal,
     onLog: (line, lvl) => HUD.log(line, lvl),
     onTimerDone: handleTimerDone,
     onTextDelta: (partial) => {
+      syncRenderer.onDelta(partial);
       Store.updateMessage(assistantMsg.id, { text: partial });
-      const row = $('msgList')?.querySelector(`[data-id="${assistantMsg.id}"] .txt`);
-      if (row) {
-        row.textContent = partial;
-        $('msgList').scrollTop = $('msgList').scrollHeight;
-      }
-      // Hide thinking dots once real text starts streaming.
-      const dots = $('typingRow');
-      if (dots && partial && partial.trim()) dots.style.display = 'none';
+    },
+    onSpeakPhrase: (rawChunk, startOffset, endOffset) => {
+      syncRenderer.onSpeakPhrase(rawChunk, startOffset, endOffset);
     },
     onToolsUpdate: (tools) => {
       Store.updateMessage(assistantMsg.id, { tools });
@@ -453,49 +581,18 @@ async function submitChatText(rawText) {
     }
   };
 
-  currentAbortCtrl.signal.addEventListener('abort', () => {
-    if (chatLiveResolve && chatLive) {
-      try { chatLive.interrupt(); } catch {}
-    }
-  }, { once: true });
-
   try {
-    let result;
-    let liveAudioPlayed = false;
-    // One model for text and voice: when auto-speak is on, the realtime model
-    // answers with audio and its transcript at the same time. If it cannot
-    // connect, fall back to the fast text model plus TTS.
-    if (s.autoSpeak) {
-      try {
-        if (Date.now() < chatLiveBlockedUntil) {
-          throw new Error('Realtime voice paused after a recent connection failure.');
-        }
-        const liveRes = await runChatLiveTurn(text, hooks);
-        liveAudioPlayed = !!liveRes.audioPlayed;
-        if (!liveRes || !liveRes.text) throw new Error('empty realtime reply');
-        result = liveRes;
-      } catch (liveErr) {
-        HUD.log('[SYS] REALTIME CHAT unavailable → fast text + TTS', 'warn');
-        try { await chatLive?.stop(); } catch {}
-        chatLive = null;
-        chatLiveReady = null;
-        chatLivePrimed = false;
-        hooks.onTextDelta('');
-        // If the voice already spoke, show the text without speaking again.
-        result = await runAgentTurn(text, liveAudioPlayed ? { ...hooks, suppressSpeech: true } : hooks);
-      }
-    } else {
-      result = await runAgentTurn(text, hooks);
-    }
+    const result = await runAgentTurn(text, hooks);
+    syncRenderer.finish(result.text);
 
     Store.updateMessage(assistantMsg.id, { text: result.text, tools: result.tools });
     isChatBusy = false;
     currentAbortCtrl = null;
-    renderChatMessages();
     updateChatHeaderControls();
-    setChatStatus(AudioEngine.isPlaying() ? 'speaking' : 'ready');
+    setChatStatus(AudioEngine.isPlaying() || GeminiTTS.running ? 'speaking' : 'ready');
     HUD.log('[OK] AI RESPONSE COMPLETE', 'ok');
   } catch (err) {
+    syncRenderer.forceComplete();
     isChatBusy = false;
     currentAbortCtrl = null;
     const errMsg = friendlyApiError(err);
@@ -1688,12 +1785,13 @@ function init() {
   renderSettings();
   setChatStatus(Store.getSettings().apiKey ? 'ready' : 'unavailable');
 
-  // Warm the realtime chat link in the background: the first typed message
-  // then starts speaking immediately instead of paying connection time.
+  // Pre-warm LiveTts WebSocket only when Gemini voice engine is chosen.
   setTimeout(() => {
     try {
       const cfg = Store.getSettings();
-      if (cfg.apiKey && cfg.autoSpeak) ensureChatLive().catch(() => {});
+      if (cfg.apiKey && cfg.autoSpeak && cfg.ttsEngine === 'gemini') {
+        LiveTts.preconnect();
+      }
     } catch { /* ignore */ }
   }, 1500);
 
@@ -1723,24 +1821,18 @@ function init() {
     HUD.log('[SYS] GEMINI TTS QUOTA REACHED — REALTIME VOICE', 'warn');
     toast('Voice limit reached. Switching to realtime voice.', 6000);
   };
-  // Chat voice falls back to the realtime voice model (same voice) when the
-  // Gemini TTS endpoint is out of free quota.
-  GeminiTTS.liveSpeak = (text) => LiveTts.speak(text);
+  GeminiTTS.liveSpeak = (text, opts) => LiveTts.speak(text, opts);
+  GeminiTTS.liveStop = () => LiveTts.stop();
 
   Store.subscribe((topic) => {
     if (topic === 'settings') {
       const cfg = Store.getSettings();
-      // The realtime session fixes its voice/language at setup: rebuild it
-      // when either changes so chat and live calls always share one voice.
       if (cfg.voicePersona !== chatLiveCfg.voicePersona || cfg.lang !== chatLiveCfg.lang) {
         chatLiveCfg = { voicePersona: cfg.voicePersona, lang: cfg.lang };
-        (async () => {
-          try { await chatLive?.stop(); } catch { /* ignore */ }
-          chatLive = null;
-          chatLiveReady = null;
-          chatLivePrimed = false;
-          if (cfg.apiKey && cfg.autoSpeak) ensureChatLive().catch(() => {});
-        })();
+        LiveTts.close();
+        if (cfg.apiKey && cfg.autoSpeak && cfg.ttsEngine === 'gemini') {
+          LiveTts.preconnect();
+        }
       }
       renderModes();
       updateChatHeaderControls();
@@ -1814,7 +1906,7 @@ function init() {
     }
     if (low === 'voice on') {
       Store.updateSettings({ autoSpeak: true });
-      ensureChatLive().catch(() => {});
+      if (Store.getSettings().ttsEngine === 'gemini') LiveTts.preconnect();
       HUD.log('[CMD] AUTO-SPEAK ON', 'ok');
       toast('Auto-speak on.');
       return true;
@@ -1862,16 +1954,15 @@ function init() {
     Store.updateSettings({ autoSpeak: !cur });
     if (cur) {
       GeminiTTS.stop();
-      try { chatLive?.interrupt(); } catch {}
-    } else {
-      ensureChatLive().catch(() => {});
+      if (activeSync) activeSync.renderer.forceComplete();
+    } else if (Store.getSettings().ttsEngine === 'gemini') {
+      LiveTts.preconnect();
     }
   });
   $('btnStopVoice')?.addEventListener('click', () => {
     GeminiTTS.stop();
-    try { chatLive?.interrupt(); } catch {}
+    if (activeSync) activeSync.renderer.forceComplete();
     AudioEngine.interruptPlayback();
-    if (chatLiveResolve) finishChatLive(null);
   });
 
   $('execToggle')?.addEventListener('click', () => {
@@ -2077,13 +2168,10 @@ function init() {
         }
         Store.updateSettings({ apiKey: typed });
         Store.setLastInteractionId(null);
-        // A new key means a fresh realtime link; warm it in the background so
-        // the next typed message speaks immediately.
-        try { chatLive?.stop(); } catch { /* ignore */ }
-        chatLive = null;
-        chatLiveReady = null;
-        chatLivePrimed = false;
-        if (Store.getSettings().autoSpeak) ensureChatLive().catch(() => {});
+        LiveTts.close();
+        if (Store.getSettings().autoSpeak && Store.getSettings().ttsEngine === 'gemini') {
+          LiveTts.preconnect();
+        }
         apiKeyDraft = '';
         const inp = $('setApiKey');
         if (inp) inp.value = '';
@@ -2153,10 +2241,10 @@ function init() {
       const next = !Store.getSettings()[tg];
       Store.updateSettings({ [tg]: next });
       if (tg === 'autoSpeak') {
-        if (next) ensureChatLive().catch(() => {});
-        else {
+        if (next && Store.getSettings().ttsEngine === 'gemini') LiveTts.preconnect();
+        else if (!next) {
           GeminiTTS.stop();
-          try { chatLive?.interrupt(); } catch {}
+          if (activeSync) activeSync.renderer.forceComplete();
         }
       }
       return;
