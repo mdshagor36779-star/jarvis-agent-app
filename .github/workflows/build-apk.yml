@@ -83,10 +83,10 @@ jobs:
             if (!xml.includes("JarvisForegroundService")) {
               xml = xml.replace("</application>",
                 `    <service
-        android:name=".JarvisForegroundService"
-        android:exported="false"
-        android:foregroundServiceType="microphone" />
-    </application>`);
+          android:name=".JarvisForegroundService"
+          android:exported="false"
+          android:foregroundServiceType="microphone" />
+          </application>`);
             }
             fs.writeFileSync(process.argv[1], xml);
           ' "$MANIFEST"
