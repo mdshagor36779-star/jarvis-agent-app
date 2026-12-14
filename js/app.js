@@ -4,16 +4,16 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-1';
-import { AudioEngine } from './audio.js?v=2026-12-14-1';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-1';
-import { LiveTts } from './live-tts.js?v=2026-12-14-1';
+} from './store.js?v=2026-12-14-2';
+import { AudioEngine } from './audio.js?v=2026-12-14-2';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-2';
+import { LiveTts } from './live-tts.js?v=2026-12-14-2';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-1';
-import { HUD } from './hud.js?v=2026-12-14-1';
-import { Auth } from './auth.js?v=2026-12-14-1';
-import { VoiceID } from './voice-id.js?v=2026-12-14-1';
+} from './gemini-engine.js?v=2026-12-14-2';
+import { HUD } from './hud.js?v=2026-12-14-2';
+import { Auth } from './auth.js?v=2026-12-14-2';
+import { VoiceID } from './voice-id.js?v=2026-12-14-2';
 
 const $ = (id) => document.getElementById(id);
 
@@ -478,7 +478,21 @@ function createSyncStreamRenderer(assistantMsgId, autoSpeak) {
         clearInterval(activeTimer);
         revealedLen = latestFull.length;
         paint(latestFull);
+        return;
       }
+      // Text and voice run together. When speech is not actually playing
+      // (no voice quota, muted, offline), show the complete reply instead of
+      // leaving a half-written line on screen.
+      const startedAt = Date.now();
+      const ensureFull = setInterval(() => {
+        if (closed) { clearInterval(ensureFull); return; }
+        if ((!GeminiTTS.running && Date.now() - startedAt > 1500) || Date.now() - startedAt > 12000) {
+          clearInterval(ensureFull);
+          clearInterval(activeTimer);
+          activeTimer = null;
+          revealUpTo(latestFull.length);
+        }
+      }, 500);
     },
     forceComplete() {
       closed = true;

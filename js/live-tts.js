@@ -7,9 +7,9 @@
  * JARVIS / MYRAA voice as a live call and never goes silent.
  */
 
-import { Store, resolveVoiceName } from './store.js?v=2026-12-14-1';
-import { AudioEngine } from './audio.js?v=2026-12-14-1';
-import { cleanApiKey } from './gemini-engine.js?v=2026-12-14-1';
+import { Store, resolveVoiceName } from './store.js?v=2026-12-14-2';
+import { AudioEngine } from './audio.js?v=2026-12-14-2';
+import { cleanApiKey } from './gemini-engine.js?v=2026-12-14-2';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const CONNECT_TIMEOUT_MS = 9000;
