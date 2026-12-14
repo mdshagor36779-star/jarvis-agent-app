@@ -4,18 +4,18 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-10';
-import { AudioEngine } from './audio.js?v=2026-12-14-10';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-10';
-import { LiveTts } from './live-tts.js?v=2026-12-14-10';
+} from './store.js?v=2026-12-14-11';
+import { AudioEngine } from './audio.js?v=2026-12-14-11';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-11';
+import { LiveTts } from './live-tts.js?v=2026-12-14-11';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-10';
-import { HUD } from './hud.js?v=2026-12-14-10';
-import { Auth } from './auth.js?v=2026-12-14-10';
-import { VoiceID } from './voice-id.js?v=2026-12-14-10';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-10';
-import { Drive } from './drive.js?v=2026-12-14-10';
+} from './gemini-engine.js?v=2026-12-14-11';
+import { HUD } from './hud.js?v=2026-12-14-11';
+import { Auth } from './auth.js?v=2026-12-14-11';
+import { VoiceID } from './voice-id.js?v=2026-12-14-11';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-11';
+import { Drive } from './drive.js?v=2026-12-14-11';
 
 const $ = (id) => document.getElementById(id);
 
@@ -755,7 +755,7 @@ async function toggleChatDictation() {
       if (amp > 0.05) { loudAt = Date.now(); heard = true; }
       const silentFor = Date.now() - loudAt;
       const total = Date.now() - dictationStartedAt;
-      if ((heard && silentFor > 1600 && total > 1200) || (!heard && total > 7000) || total > 25000) {
+      if ((heard && silentFor > 650 && total > 500) || (!heard && total > 6000) || total > 25000) {
         finishChatDictation();
       }
     }, 120);
@@ -1234,12 +1234,20 @@ async function pasteApiKey() {
   toast('Clipboard blocked — long-press in the box and choose Paste.', 7000);
 }
 
-async function runApiTest() {
-  if (!Store.getSettings().apiKey) {
+let _apiTestInFlight = false;
+let _apiTestedKey = '';
+
+async function runApiTest(silent = false) {
+  const key = Store.getSettings().apiKey;
+  if (!key) {
+    _apiTestedKey = '';
     apiTestBanner = { msg: 'Set the API key first, then SAVE.', cls: 'bad' };
     paintApiStatus();
     return;
   }
+  if (_apiTestInFlight && silent) return;
+  _apiTestInFlight = true;
+  _apiTestedKey = key;
   apiTestBanner = { msg: 'Checking Gemini API…', cls: '' };
   paintApiStatus();
   const t0 = performance.now();
@@ -1248,12 +1256,14 @@ async function runApiTest() {
     const ms = Math.round(performance.now() - t0);
     apiTestBanner = { msg: `Connected ✓ ${res.model} · ${res.engine} · ${ms}ms`, cls: 'ok' };
     HUD.log(`[SYS] API CONNECTED (${res.model} · ${res.engine} · ${ms}ms)`, 'ok');
-    toast(`API connected · ${res.model}`, 4000);
+    if (!silent) toast(`API connected · ${res.model}`, 4000);
   } catch (err) {
     const errMsg = friendlyApiError(err);
     apiTestBanner = { msg: errMsg, cls: 'bad' };
     HUD.log(`[ERR ${err?.status || 'API'}] ${errMsg}`, 'err');
-    toast(errMsg, 6500);
+    if (!silent) toast(errMsg, 6500);
+  } finally {
+    _apiTestInFlight = false;
   }
   paintApiStatus();
 }
@@ -1694,6 +1704,7 @@ function updateAuthUI() {
   if ($('authSwitchTxt')) $('authSwitchTxt').textContent = signup ? 'Already have an account?' : 'New to Jarvis?';
   const toggle = $('btnAuthToggle');
   if (toggle) toggle.textContent = signup ? 'Log in' : 'Create an account';
+  if ($('authOtpLoginRow')) $('authOtpLoginRow').hidden = !(isPhone && !signup);
   setAuthBusy(false, signup ? 'CREATE ACCOUNT' : 'LOG IN');
   document.querySelectorAll('[data-auth-tab]').forEach(b => b.classList.toggle('active', b.dataset.authTab === authMethod));
   setAuthMsg('');
@@ -1728,10 +1739,17 @@ function authErrorText(e, method = authMethod, knownAccount = false) {
     'auth/weak-password': 'Password is too weak — use at least 6 characters.',
     'auth/network-request-failed': 'Network error. Check your internet connection and try again.',
     'auth/too-many-requests': 'Too many attempts. Wait a minute, then try again.',
-    'auth/operation-not-allowed': 'Email/Password login is disabled in Firebase Console → Authentication → Sign-in method.',
+    'auth/operation-not-allowed': 'This sign-in method is disabled in Firebase Console → Authentication → Sign-in method.',
     'auth/invalid-api-key': 'Firebase API key is invalid. Check js/firebase-config.js.',
     'auth/unauthorized-domain': 'This domain is not authorized in Firebase Authentication settings.',
-    'auth/app-not-authorized': 'This domain is not authorized in Firebase Authentication settings.',
+    'auth/app-not-authorized': 'This domain or app signature is not authorized in Firebase Authentication settings.',
+    'auth/invalid-phone-number': 'Invalid mobile number. Include country code (e.g. 01XXXXXXXXX or +8801XXXXXXXXX).',
+    'auth/invalid-verification-code': 'Wrong OTP code. Check the 6-digit SMS code and try again.',
+    'auth/code-expired': 'OTP code expired. Tap RESEND OTP to get a new code.',
+    'auth/captcha-check-failed': 'reCAPTCHA check failed. Authorize localhost/domain in Firebase Authentication → Settings.',
+    'auth/missing-client-identifier': 'Phone verification not configured in Firebase Console (check Authorized domains / SHA-1).',
+    'auth/quota-exceeded': 'Firebase SMS OTP quota exceeded. Try again later or use Gmail.',
+    'auth/billing-not-enabled': 'Real SMS OTP needs Firebase Blaze plan, or add a Phone test number in Firebase Console.',
     'auth/internal-error': 'Login service error. Try again in a moment.',
     'auth/missing-password': 'Enter your password.'
   };
@@ -1794,10 +1812,49 @@ function validateAuthInput(identifier, password) {
 }
 
 function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
-function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); hideVerifyBox(); }
+function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); hideVerifyBox(); hideOtpBox(); }
 
 function needsEmailVerification(user) {
   return !!(user && user.email && !user.email.endsWith('@jarvis-user.local') && !user.emailVerified);
+}
+
+let pendingOtpSession = null;
+function setOtpMsg(msg, ok = false) {
+  const el = $('authOtpMsg');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'auth-msg' + (ok ? ' ok' : '') + (msg ? ' show' : '');
+}
+function setOtpBusy(busy, label = 'VERIFY OTP') {
+  const b = $('btnAuthOtpVerify');
+  if (!b) return;
+  b.classList.toggle('busy', !!busy);
+  b.disabled = !!busy;
+  const t = b.querySelector('.auth-main-txt');
+  if (t) t.textContent = label;
+}
+function showOtpBox(e164Phone) {
+  const fb = $('authFormBody');
+  const vb = $('authVerifyBox');
+  const ob = $('authOtpBox');
+  if (fb) fb.hidden = true;
+  if (vb) vb.hidden = true;
+  if (ob) ob.hidden = false;
+  if ($('authTitle')) $('authTitle').textContent = 'Enter SMS OTP';
+  if ($('authSub')) $('authSub').textContent = 'Verify your mobile number to access your cloud workspace.';
+  if ($('authOtpPhone')) $('authOtpPhone').textContent = e164Phone || '';
+  if ($('authOtpCode')) { $('authOtpCode').value = ''; setTimeout(() => $('authOtpCode')?.focus(), 50); }
+  setOtpBusy(false, pendingOtpSession?.isSignUp ? 'VERIFY OTP · CREATE ACCOUNT' : 'VERIFY OTP · LOG IN');
+  setOtpMsg('');
+  showAuthScreen();
+}
+function hideOtpBox() {
+  const fb = $('authFormBody');
+  const ob = $('authOtpBox');
+  if (fb && $('authVerifyBox')?.hidden !== false) fb.hidden = false;
+  if (ob) ob.hidden = true;
+  setOtpMsg('');
+  setOtpBusy(false);
 }
 
 function setVerifyMsg(msg, ok = false) {
@@ -2051,6 +2108,16 @@ async function handleAuthSubmit() {
       }
       if (data && typeof data === 'object') prefetchedCloudData = data;
     } else {
+      if (authMethod === 'phone') {
+        setAuthBusy(true, 'SENDING OTP…');
+        setAuthMsg('Sending SMS verification code…', true);
+        const e164 = await Auth.sendPhoneOtp(identifier);
+        pendingOtpSession = { identifier, password, e164, isSignUp: true };
+        authSubmitInFlight = false;
+        setAuthBusy(false);
+        showOtpBox(e164);
+        return;
+      }
       signedIn = await Auth.signUp({ method: authMethod, identifier, password });
       if (needsEmailVerification(signedIn)) {
         await rememberIdentifier(authMethod, identifier);
@@ -2147,6 +2214,78 @@ function initAuthUI() {
     hideVerifyBox();
     updateAuthUI();
   });
+  $('btnAuthOtpLogin')?.addEventListener('click', async () => {
+    const identifier = ($('authId')?.value || '').trim();
+    if (!identifier || /[a-zA-Z]/.test(identifier) || identifier.replace(/\D/g, '').length < 10) {
+      setAuthMsg('Enter a valid 10–15 digit mobile number first.');
+      $('authId')?.focus();
+      return;
+    }
+    setAuthBusy(true, 'SENDING OTP…');
+    setAuthMsg('Sending SMS OTP to your mobile…', true);
+    authSubmitInFlight = true;
+    try {
+      if (!Auth.ready) await Auth.init();
+      const e164 = await Auth.sendPhoneOtp(identifier);
+      pendingOtpSession = { identifier, password: '', e164, isSignUp: false };
+      authSubmitInFlight = false;
+      setAuthBusy(false);
+      showOtpBox(e164);
+    } catch (e) {
+      authSubmitInFlight = false;
+      setAuthBusy(false);
+      setAuthMsg(authErrorText(e, 'phone'));
+    }
+  });
+  const submitOtpCode = async () => {
+    const code = ($('authOtpCode')?.value || '').replace(/\D/g, '');
+    if (code.length < 4) { setOtpMsg('Enter the 6-digit SMS OTP code.'); return; }
+    if (!pendingOtpSession) { setOtpMsg('OTP session missing. Go back and try again.'); return; }
+    setOtpBusy(true, 'VERIFYING…');
+    setOtpMsg('Verifying OTP code…', true);
+    authSubmitInFlight = true;
+    try {
+      const signedIn = await Auth.confirmPhoneOtp({
+        otp: code,
+        identifier: pendingOtpSession.identifier,
+        password: pendingOtpSession.password,
+        isSignUp: !!pendingOtpSession.isSignUp,
+      });
+      await rememberIdentifier('phone', pendingOtpSession.identifier);
+      if (signedIn?.uid) resetWorkspaceForSwitch(signedIn.uid);
+      pendingOtpSession = null;
+      authSubmitInFlight = false;
+      bindAuthListener();
+      setOtpMsg('Verified! Loading your workspace…', true);
+      setOtpBusy(false);
+      hideOtpBox();
+      if (signedIn) handleAuthUser(signedIn);
+    } catch (e) {
+      authSubmitInFlight = false;
+      setOtpBusy(false, pendingOtpSession?.isSignUp ? 'VERIFY OTP · CREATE ACCOUNT' : 'VERIFY OTP · LOG IN');
+      setOtpMsg(authErrorText(e, 'phone'));
+    }
+  };
+  $('btnAuthOtpVerify')?.addEventListener('click', submitOtpCode);
+  $('authOtpCode')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') submitOtpCode(); });
+  $('btnAuthOtpResend')?.addEventListener('click', async () => {
+    if (!pendingOtpSession?.identifier) return;
+    setOtpMsg('Resending SMS OTP…', true);
+    try {
+      const e164 = await Auth.sendPhoneOtp(pendingOtpSession.identifier);
+      pendingOtpSession.e164 = e164;
+      setOtpMsg('New OTP sent! Check your SMS messages.', true);
+    } catch (e) {
+      setOtpMsg(authErrorText(e, 'phone'));
+    }
+  });
+  $('btnAuthOtpBack')?.addEventListener('click', async () => {
+    pendingOtpSession = null;
+    authSubmitInFlight = false;
+    try { Auth.clearRecaptcha?.(); } catch {}
+    hideOtpBox();
+    updateAuthUI();
+  });
   updateAuthUI();
 }
 
@@ -2172,15 +2311,18 @@ function init() {
     }
   });
 
-  // Pre-warm LiveTts WebSocket only when Gemini voice engine is chosen.
+  // Auto-connect saved Gemini API key & pre-warm voice socket in parallel.
   setTimeout(() => {
     try {
       const cfg = Store.getSettings();
+      if (cfg.apiKey && cfg.apiKey !== _apiTestedKey) {
+        runApiTest(true);
+      }
       if (cfg.apiKey && cfg.autoSpeak && cfg.ttsEngine === 'gemini') {
         LiveTts.preconnect();
       }
     } catch { /* ignore */ }
-  }, 1500);
+  }, 450);
 
   // Playback state sync
   AudioEngine.onPlaybackIdle(() => {
@@ -2201,6 +2343,8 @@ function init() {
   GeminiTTS.onError = (err) => {
     if (err?.status === 429) return; // handled by onQuota (no scary toast)
     const msg = friendlyApiError(err);
+    const isAuthErr = err?.status === 400 || err?.status === 401 || err?.status === 403 || /api key/i.test(msg);
+    if (!isAuthErr) return; // transient TTS fallback never spams error panel
     HUD.log('[ERR TTS] ' + msg, 'err');
     toast(msg, 7000);
   };
@@ -2511,7 +2655,7 @@ function init() {
         <input id="fmDriveSearch" type="search" placeholder="Search files…" value="${escapeHtml(fm.driveQuery || '')}">
         <button type="button" class="tool-btn" data-fm="drive-search">SEARCH</button>
       </div>
-      <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / </span><span data-fm-drive-root="1">JARVIS STORAGE</span>${fm.drivePath.map((p,i)=>`<span> / </span><span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
+      <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span data-fm-drive-root="1">JARVIS Storage</span>${fm.drivePath.map((p,i)=>`<span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
       <div class="fm-list">${rows}</div>
       ${fm.preview ? `
         <div class="tool-row" style="margin-top:12px">
@@ -2534,7 +2678,7 @@ function init() {
     const connected = Drive.connected();
     if (!connected) {
       return `
-        <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / JARVIS Storage</span></div>
+        <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span class="fm-path-cur">JARVIS Storage</span></div>
         <div class="fm-link-hero">
           <div class="fm-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
           <h3>LOGIN YOUR GOOGLE DRIVE</h3>
@@ -2571,14 +2715,18 @@ function init() {
       fm.mobileGranted = !!stateInfo?.allFiles;
       if (!fm.mobileGranted) {
         return `
-          <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage</span></div>
-          <div class="fm-link-hero">
-            <div class="fm-link-icon" style="color:#7dffbf;background:rgba(70,200,140,.14)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 17h4"/></svg></div>
-            <h3>MOBILE STORAGE</h3>
-            <p>Allow file permission to view your phone folders.</p>
-            <button type="button" class="fm-link-btn" data-fm="mobile-permission">ALLOW PERMISSION</button>
-            <div class="tool-actions" style="margin-top:10px">
-              <button type="button" class="tool-btn" data-fm="mobile-refresh">REFRESH</button>
+          <div class="fm-perm-wrap">
+            <div class="fm-perm-top">
+              <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span class="fm-path-cur">Mobile Storage</span></div>
+            </div>
+            <div class="fm-link-hero">
+              <div class="fm-link-icon" style="color:#7dffbf;background:rgba(70,200,140,.14)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><rect x="9.25" y="10" width="5.5" height="6.8" rx="1.1"/></svg></div>
+              <h3>MOBILE STORAGE</h3>
+              <p>Allow file permission to browse your phone folders and files.</p>
+              <button type="button" class="fm-link-btn" data-fm="mobile-permission">ALLOW PERMISSION</button>
+              <div class="tool-actions" style="margin-top:10px">
+                <button type="button" class="tool-btn" data-fm="mobile-refresh">REFRESH</button>
+              </div>
             </div>
           </div>`;
       }
@@ -2605,10 +2753,15 @@ function init() {
         `${e.dir ? 'Folder' : formatBytes(e.size)}${e.mtime ? ' · ' + fmDate(e.mtime) : ''}`,
         e.dir ? '›' : '👁'
       )).join('');
+      const curPath = fm.mobilePath || data.path || '/';
+      const isAndroidRestricted = /\/Android\/(data|obb)\/?$/i.test(curPath);
+      const emptyMsg = isAndroidRestricted
+        ? 'Android 11+ OS restricts access to /Android/data and /Android/obb app folders.'
+        : 'Empty folder';
       return `
         <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
-        <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> · </span><span data-fm-mobile-up="1">‹ UP</span><span> · </span><span>${escapeHtml(fm.mobilePath || data.path || '/')}</span></div>
-        <div class="fm-list">${rows || fmEmpty('Empty folder')}</div>
+        <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span data-fm-mobile-up="1">‹ Up</span><span class="fm-path-cur">${escapeHtml(curPath)}</span></div>
+        <div class="fm-list">${rows || fmEmpty(emptyMsg)}</div>
         ${fm.preview ? `
           <div class="tool-row" style="margin-top:12px">
             <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
@@ -2681,12 +2834,12 @@ function init() {
       openTool('STORAGE', `<div class="fm-root">
         <div class="fm-root-list">
           <button type="button" class="fm-root-card" data-fm-pick="mobile">
-            <span class="fm-root-ico mobile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 17h4"/></svg></span>
+            <span class="fm-root-ico mobile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><rect x="9.25" y="10" width="5.5" height="6.8" rx="1.1"/><path d="M11.3 15.1h1.4"/></svg></span>
             <span class="fm-root-meta"><b>Mobile Storage</b><small>Device files &amp; folders</small></span>
             <span class="fm-root-arr">›</span>
           </button>
           <button type="button" class="fm-root-card" data-fm-pick="jarvis">
-            <span class="fm-root-ico drive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></span>
+            <span class="fm-root-ico drive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><path d="M12 10.2a2.6 2.6 0 0 1 2.55 2.1 2 2 0 0 1-.25 3.98H9.8a2.2 2.2 0 0 1-.2-4.38A2.6 2.6 0 0 1 12 10.2Z"/></svg></span>
             <span class="fm-root-meta"><b>JARVIS Storage</b><small>Google Drive cloud</small></span>
             <span class="fm-root-arr">›</span>
           </button>
@@ -3721,6 +3874,13 @@ function refreshFromStore() {
     renderDrawer();
     const s = Store.getSettings();
     setChatStatus(s.apiKey ? 'ready' : 'unavailable');
+    if (s.apiKey && s.apiKey !== _apiTestedKey) {
+      runApiTest(true);
+    } else if (!s.apiKey && _apiTestedKey) {
+      _apiTestedKey = '';
+      apiTestBanner = { msg: '', cls: '' };
+      paintApiStatus();
+    }
     if (s.apiKey && s.autoSpeak && s.ttsEngine === 'gemini') {
       try { LiveTts.preconnect(); } catch {}
     }

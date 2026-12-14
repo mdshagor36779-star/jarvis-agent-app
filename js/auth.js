@@ -1,9 +1,11 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-10';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-11';
 
 let app = null;
 let auth = null;
 let db = null;
 let fb = null;
+let recaptchaVerifier = null;
+let phoneConfirmation = null;
 
 async function loadFirebase() {
   if (fb) return fb;
@@ -15,8 +17,20 @@ async function loadFirebase() {
 }
 
 function normPhone(input) {
-  const digits = String(input || '').replace(/[^\d]/g, '');
+  let digits = String(input || '').replace(/[^\d]/g, '');
+  if (digits.startsWith('00')) digits = digits.slice(2);
+  if (digits.startsWith('8801') && digits.length === 13) digits = digits.slice(2);
   return digits;
+}
+function toE164Phone(input) {
+  const raw = String(input || '').trim();
+  const digits = String(input || '').replace(/[^\d]/g, '');
+  if (!digits) return '';
+  if (raw.startsWith('+')) return `+${digits}`;
+  if (digits.startsWith('00')) return `+${digits.slice(2)}`;
+  if (digits.startsWith('01') && digits.length === 11) return `+88${digits}`;
+  if (digits.startsWith('8801') && digits.length === 13) return `+${digits}`;
+  return `+${digits}`;
 }
 function phoneToEmail(phone) {
   const d = normPhone(phone);
@@ -123,8 +137,76 @@ export const Auth = {
     return this.signIn({ method, identifier, password });
   },
 
+  clearRecaptcha() {
+    try { recaptchaVerifier?.clear(); } catch {}
+    recaptchaVerifier = null;
+    const host = document.getElementById('authRecaptcha');
+    if (host) host.innerHTML = '';
+  },
+
+  async sendPhoneOtp(identifier) {
+    if (!auth) throw new Error('Firebase is not configured.');
+    const { authMod } = fb;
+    const e164 = toE164Phone(identifier);
+    if (!/^\+\d{10,15}$/.test(e164)) {
+      throw Object.assign(new Error('Invalid mobile number.'), { code: 'auth/invalid-phone-number' });
+    }
+    this.clearRecaptcha();
+    const host = document.getElementById('authRecaptcha');
+    if (!host) throw new Error('reCAPTCHA container missing.');
+    recaptchaVerifier = new authMod.RecaptchaVerifier(auth, 'authRecaptcha', {
+      size: 'invisible'
+    });
+    try {
+      phoneConfirmation = await authMod.signInWithPhoneNumber(auth, e164, recaptchaVerifier);
+      return e164;
+    } catch (e) {
+      this.clearRecaptcha();
+      throw e;
+    }
+  },
+
+  async confirmPhoneOtp({ otp, identifier, password, isSignUp = false }) {
+    if (!auth) throw new Error('Firebase is not configured.');
+    if (!phoneConfirmation) throw Object.assign(new Error('OTP session expired.'), { code: 'auth/code-expired' });
+    const code = String(otp || '').replace(/\D/g, '');
+    if (code.length < 4) throw Object.assign(new Error('Enter the 6-digit OTP code.'), { code: 'auth/invalid-verification-code' });
+    const { authMod } = fb;
+    const cred = await phoneConfirmation.confirm(code);
+    phoneConfirmation = null;
+    this.clearRecaptcha();
+    if (isSignUp && password && password.length >= 6 && authMod.EmailAuthProvider && authMod.linkWithCredential) {
+      const email = phoneToEmail(identifier);
+      const hasPwProvider = Array.isArray(cred.user?.providerData)
+        && cred.user.providerData.some(p => p?.providerId === 'password');
+      if (email && !hasPwProvider) {
+        try {
+          const emailCred = authMod.EmailAuthProvider.credential(email, password);
+          await authMod.linkWithCredential(cred.user, emailCred);
+        } catch (linkErr) {
+          if (linkErr?.code !== 'auth/provider-already-linked' && linkErr?.code !== 'auth/credential-already-in-use') {
+            console.warn('phone password link skipped:', linkErr?.code || linkErr);
+          }
+        }
+      }
+    }
+    if (isSignUp) {
+      await this.saveProfile(cred.user, {
+        method: 'phone',
+        identifier: String(identifier || '').trim(),
+        phoneNumber: cred.user?.phoneNumber || toE164Phone(identifier),
+        accountKind: 'registered',
+        verifiedPhone: true,
+        workspaceAt: Date.now(),
+      });
+    }
+    return cred.user;
+  },
+
   async signOut() {
     if (!auth) return;
+    phoneConfirmation = null;
+    this.clearRecaptcha();
     await fb.authMod.signOut(auth);
   },
 

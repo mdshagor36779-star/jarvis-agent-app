@@ -5,21 +5,21 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-10';
-import { AudioEngine } from './audio.js?v=2026-12-14-10';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-14-10';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-14-10';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-11';
+import { AudioEngine } from './audio.js?v=2026-12-14-11';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-14-11';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-14-11';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const SETUP_TIMEOUT_MS = 18000;
+const SETUP_TIMEOUT_MS = 7000;
 
 // Some live models reject optional setup fields. If a setup message with
 // them is refused, retry the same model with a minimal setup.
-const SETUP_FIELD_RE = /unknown name|unrecognized|not a valid|invalid .*field|field .*invalid|thinkingConfig|inputAudioTranscription|outputAudioTranscription|realtimeInputConfig|languageCode/i;
+const SETUP_FIELD_RE = /unknown name|unrecognized|not a valid|invalid .*field|field .*invalid|thinkingConfig|thinking_level|inputAudioTranscription|outputAudioTranscription|realtimeInputConfig|languageCode/i;
 
 const LIVE_PREFERENCE = [
-  'gemini-3.1-flash-live-preview',
   'gemini-3.8-live',
+  'gemini-3.1-flash-live-preview',
   'gemini-4-live',
 ];
 
@@ -52,18 +52,19 @@ function buildLiveSetup(model, attempt, chatMode = false) {
     if (code) speechConfig.languageCode = code;
 
     setup.setup.generationConfig.speechConfig = speechConfig;
-    // Thinking adds seconds before the first word; keep it minimal.
-    setup.setup.generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    // thinkingConfig is unsupported on gemini-3.8-live; omit there so setup succeeds on first try.
+    if (!/gemini-3\.8-live/.test(model)) {
+      setup.setup.generationConfig.thinkingConfig = { thinkingLevel: 'MINIMAL' };
+    }
     setup.setup.inputAudioTranscription = { languageCodes: liveTranscriptionLanguages() };
     setup.setup.outputAudioTranscription = { languageCodes: liveTranscriptionLanguages() };
     setup.setup.realtimeInputConfig = {
       automaticActivityDetection: {
-        // HIGH start sensitivity + generous prefix padding keeps every spoken
-        // word intact even when starting softly or speaking Bangladeshi Bangla.
+        // HIGH start & end sensitivity + 420ms silence gives fast replies as soon as speech ends.
         startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
-        endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 450,
-        silenceDurationMs: 700,
+        endOfSpeechSensitivity: 'END_SENSITIVITY_HIGH',
+        prefixPaddingMs: 320,
+        silenceDurationMs: 420,
       }
     };
   } else {
@@ -271,10 +272,9 @@ export class GeminiLiveSession {
     this.micActive = false;
     this._setState('connecting');
 
-    // Try the resolved live model first, then the known-good fallbacks. A key
-    // that lacks one live model used to leave the call stuck at "connecting".
-    const resolved = await resolveLiveModel(s.liveModel);
-    const candidates = [resolved, ...LIVE_PREFERENCE.filter(id => id !== resolved)].slice(0, 3);
+    // Connect directly to preferred live model first (skip slow listModels() round-trip).
+    const preferred = s.liveModel || LIVE_PREFERENCE[0];
+    const candidates = [preferred, ...LIVE_PREFERENCE.filter(id => id !== preferred)].slice(0, 3);
     const wantSearch = !!s.googleSearch && !liveSearchBlocked;
     const attempts = [];
     for (const model of candidates) {

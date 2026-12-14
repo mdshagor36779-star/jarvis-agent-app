@@ -23,12 +23,12 @@
     #boot .boot-lines div{display:flex;justify-content:space-between;opacity:0}
     #boot .pg{width:100%;height:3px;background:#0b3a52;border-radius:2px;overflow:hidden}
   </style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-10">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-11">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-10">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-10">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-10">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-11">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-11">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-11">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -93,6 +93,10 @@
             <span class="auth-main-txt">LOG IN</span>
           </button>
 
+          <p class="auth-switch" id="authOtpLoginRow" hidden style="margin-top:8px">
+            <button type="button" class="auth-link" id="btnAuthOtpLogin">Log in with SMS OTP instead</button>
+          </p>
+
           <p class="auth-switch">
             <span id="authSwitchTxt">New to Jarvis?</span>
             <button type="button" class="auth-link" id="btnAuthToggle">Create an account</button>
@@ -110,6 +114,30 @@
             <button type="button" class="tool-btn" id="btnAuthVerifyBack" style="flex:1">CHANGE ACCOUNT</button>
           </div>
         </div>
+
+        <div id="authOtpBox" hidden>
+          <p class="auth-sub" style="margin-bottom:10px">Enter the 6-digit OTP sent via SMS to <b id="authOtpPhone" style="color:#d6f6ff"></b>.</p>
+          <div class="auth-field" style="margin-bottom:10px">
+            <label class="auth-label" for="authOtpCode">SMS OTP Code</label>
+            <div class="auth-input-wrap">
+              <span class="auth-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              </span>
+              <input class="auth-in" id="authOtpCode" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="123456" style="letter-spacing:0.28em;font-size:18px;text-align:center">
+            </div>
+          </div>
+          <div id="authOtpMsg" class="auth-msg" role="status" aria-live="polite"></div>
+          <button type="button" class="auth-main" id="btnAuthOtpVerify">
+            <span class="auth-spin" aria-hidden="true"></span>
+            <span class="auth-main-txt">VERIFY OTP</span>
+          </button>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button type="button" class="tool-btn" id="btnAuthOtpResend" style="flex:1">RESEND OTP</button>
+            <button type="button" class="tool-btn" id="btnAuthOtpBack" style="flex:1">CHANGE NUMBER</button>
+          </div>
+        </div>
+
+        <div id="authRecaptcha"></div>
 
         <div class="auth-note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
@@ -484,7 +512,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-10';
+      var BUILD = '2026-12-14-11';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -507,6 +535,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = window.JARVIS_DRIVE_CLIENT_ID || "";</script>
-  <script type="module" src="./js/app.js?v=2026-12-14-10"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-11"></script>
 </body>
 </html>

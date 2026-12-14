@@ -7,9 +7,9 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-10';
-import { AudioEngine } from './audio.js?v=2026-12-14-10';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-14-10';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-11';
+import { AudioEngine } from './audio.js?v=2026-12-14-11';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-14-11';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -509,13 +509,11 @@ class StreamingTtsManager {
     await AudioEngine.unlock();
 
     const hasBrowserTts = typeof window !== 'undefined' && !!window.speechSynthesis && !!window.SpeechSynthesisUtterance;
-    let preferBrowser = s.ttsEngine === 'browser' ? hasBrowserTts
-      : s.ttsEngine === 'gemini' ? false
-      : hasBrowserTts;
+    let preferBrowser = s.ttsEngine === 'browser' ? hasBrowserTts : (!key && hasBrowserTts);
     let geminiBlocked = !key
       || Date.now() < (Number(s.ttsQuotaUntil) || 0)
       || this._ttsBudgetLeft(s) <= 0;
-    let liveTtsOk = typeof this.liveSpeak === 'function' && !!key;
+    let liveTtsOk = typeof this.liveSpeak === 'function' && !!key && s.ttsEngine !== 'browser';
 
     while (this.epoch === myEpoch && this.queue.length) {
       const item = this.queue.shift();
@@ -728,9 +726,15 @@ class StreamingTtsManager {
         if (persona === 'myraa') {
           u.rate = 1.02;
           u.pitch = 1.05;
+        } else if (persona === 'arlo') {
+          u.rate = 0.96;
+          u.pitch = 0.74;
+        } else if (persona === 'finn') {
+          u.rate = 1.04;
+          u.pitch = 0.90;
         } else {
-          u.rate = 0.98;
-          u.pitch = 0.78;
+          u.rate = 0.99;
+          u.pitch = 0.80;
         }
         u.volume = 1;
         let started = false;
@@ -821,35 +825,10 @@ export async function transcribeWithGemini(wavBase64, mimeType = 'audio/wav') {
     'Output only the transcription text, with no labels or quotes.'
   ].join(' ');
 
-  // The plain Interactions STT call has no text instruction, so it can
-  // transliterate Bangla into Latin letters. Use it only in Auto mode; the
-  // language-locked modes go through the prompted path below.
-  if (s.lang === 'auto') {
-    try {
-      const res = await postInteraction({
-        model: s.sttModel || 'gemini-3.5-transcribe',
-        input: [{ type: 'audio', data: wavBase64, mime_type: mimeType }],
-      }, key);
-      const data = await res.json();
-      let out = data.output_text || '';
-      if (!out && Array.isArray(data.steps)) {
-        for (const st of data.steps) {
-          if (st.type === 'model_output' && Array.isArray(st.content)) {
-            for (const c of st.content) if (c.type === 'text' && c.text) out += c.text;
-          }
-        }
-      }
-      const text = cleanTranscript(out);
-      Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
-      if (text) return text;
-    } catch {
-      // Fall through to the generateContent readers below.
-    }
-  }
-
+  // Go straight to generateContent audio understanding (avoids extra round-trip).
   try {
     let lastErr = null;
-    const sttCandidates = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
+    const sttCandidates = ['gemini-3.5-flash-lite', 'gemini-3.8-flash', 'gemini-3.1-flash-lite'];
     for (const model of sttCandidates) {
       try {
         const gcRes = await postGenerateContent(model, {
@@ -1049,16 +1028,16 @@ export async function runAgentTurn(userText, hooks = {}) {
           break;
         }
         const isFirst = this.spokenCursor === 0;
-        // Flush fast on punctuation or short word-group boundaries so speech
-        // begins immediately alongside the first words appearing on screen.
+        // Start fast on the first phrase, then keep full natural sentences so
+        // speech never stutters or cuts awkwardly at the end.
         let match = unsent.match(/^([\s\S]*?[.!?\u0964\n])(\s+|$)/);
-        if (!match) match = unsent.match(/^([\s\S]*?[,:;\u2014])(\s+|$)/);
-        const minPunct = isFirst ? 5 : 10;
+        if (!match && isFirst) match = unsent.match(/^([\s\S]*?[,:;\u2014])(\s+|$)/);
+        const minPunct = isFirst ? 6 : 14;
         if (match && match[1].trim().length >= minPunct) {
           emitPhrase(match[1], match[0].length);
           continue;
         }
-        const maxNoPunct = isFirst ? 22 : 42;
+        const maxNoPunct = isFirst ? 38 : 140;
         if (unsent.trim().length >= maxNoPunct) {
           const cut = unsent.slice(0, maxNoPunct);
           const lastSpace = cut.lastIndexOf(' ');
@@ -1257,6 +1236,26 @@ export async function testGeminiConnection() {
   const key = cleanApiKey(s.apiKey);
   if (!key) throw new Error('Paste your API key first.');
 
+  // Fast direct probe on active model first (avoids slow 200-model listModels fetch).
+  const quickModels = [s.coreModel, 'gemini-3.5-flash-lite', 'gemini-3.8-flash']
+    .filter((v, i, a) => v && a.indexOf(v) === i);
+  let firstErr = null;
+  for (const model of quickModels.slice(0, 2)) {
+    try {
+      const gcRes = await postGenerateContent(model, {
+        contents: [{ role: 'user', parts: [{ text: 'OK' }] }],
+        generationConfig: { maxOutputTokens: 2 },
+      }, key, false, undefined, 5000);
+      await gcRes.json();
+      useGenerateContentFallback = true;
+      if (model !== s.coreModel) Store.updateSettings({ coreModel: model });
+      return { ok: true, model, engine: 'generateContent', models: [] };
+    } catch (err) {
+      if (!firstErr) firstErr = err;
+      if (err.reason === 'API_KEY_INVALID' || /api key not valid/i.test(String(err.message))) throw err;
+    }
+  }
+
   let models = [];
   try {
     models = await listModels(true);
@@ -1268,20 +1267,15 @@ export async function testGeminiConnection() {
 
   const preferred = [];
   const push = (id) => { if (id && !preferred.includes(id)) preferred.push(id); };
-  push(s.coreModel);
   FREE_TIER_MODELS.forEach(id => { if (!ids.size || ids.has(id)) push(id); });
   canGenerate.filter(m => /flash/.test(m.id)).forEach(m => push(m.id));
 
-  let firstErr = null;
-
-  // 1) Classic generateContent first: it is the fast path (about half a
-  // second) and the same endpoint chat uses after a 429.
   for (const model of preferred.slice(0, 2)) {
     try {
       const gcRes = await postGenerateContent(model, {
-        contents: [{ role: 'user', parts: [{ text: 'Reply with OK.' }] }],
-        generationConfig: { maxOutputTokens: 8 },
-      }, key, false, undefined, PROBE_TIMEOUT_MS);
+        contents: [{ role: 'user', parts: [{ text: 'OK' }] }],
+        generationConfig: { maxOutputTokens: 2 },
+      }, key, false, undefined, 6000);
       await gcRes.json();
       useGenerateContentFallback = true;
       if (model !== s.coreModel) Store.updateSettings({ coreModel: model });
@@ -1292,14 +1286,14 @@ export async function testGeminiConnection() {
     }
   }
 
-  // 2) Interactions endpoint as the backup.
-  for (const model of preferred.slice(0, 3)) {
+  // Interactions endpoint as final fallback.
+  for (const model of preferred.slice(0, 2)) {
     try {
       const res = await postInteraction({
         model,
-        input: 'Reply with OK.',
-        generation_config: { max_output_tokens: 8, thinking_level: 'minimal' },
-      }, key, undefined, PROBE_TIMEOUT_MS);
+        input: 'OK',
+        generation_config: { max_output_tokens: 4, thinking_level: 'minimal' },
+      }, key, undefined, 6000);
       await res.json();
       useGenerateContentFallback = false;
       if (model !== s.coreModel) Store.updateSettings({ coreModel: model });

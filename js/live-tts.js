@@ -7,13 +7,13 @@
  * JARVIS / MYRAA voice as a live call and never goes silent.
  */
 
-import { Store, resolveVoiceName } from './store.js?v=2026-12-14-10';
-import { AudioEngine } from './audio.js?v=2026-12-14-10';
-import { cleanApiKey } from './gemini-engine.js?v=2026-12-14-10';
+import { Store, resolveVoiceName } from './store.js?v=2026-12-14-11';
+import { AudioEngine } from './audio.js?v=2026-12-14-11';
+import { cleanApiKey } from './gemini-engine.js?v=2026-12-14-11';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
-const CONNECT_TIMEOUT_MS = 9000;
-const UTTERANCE_TIMEOUT_MS = 30000;
+const CONNECT_TIMEOUT_MS = 6500;
+const UTTERANCE_TIMEOUT_MS = 22000;
 const IDLE_CLOSE_MS = 90000;
 
 const SYSTEM = 'You are a speech engine. Read the text the user sends aloud exactly as written. '
@@ -28,7 +28,6 @@ function buildSetup(model, voice) {
         speechConfig: {
           voiceConfig: { prebuiltVoiceConfig: { voiceName: voice } }
         },
-        temperature: 0,
       },
       systemInstruction: { parts: [{ text: SYSTEM }] },
     }
@@ -36,8 +35,8 @@ function buildSetup(model, voice) {
 }
 
 function modelCandidates(preferred) {
-  const list = [preferred, 'gemini-3.1-flash-live-preview', 'gemini-2.5-flash-live'];
-  return list.filter((v, i, a) => v && a.indexOf(v) === i);
+  const list = [preferred, 'gemini-3.8-live', 'gemini-3.1-flash-live-preview'];
+  return list.filter((v, i, a) => v && v !== 'gemini-2.5-flash-live' && a.indexOf(v) === i);
 }
 
 class LiveTtsBridge {
@@ -45,6 +44,7 @@ class LiveTtsBridge {
     this.ws = null;
     this.ready = false;
     this.model = '';
+    this.voice = '';
     this._connecting = null;
     this._queue = [];
     this._busy = false;
@@ -64,20 +64,26 @@ class LiveTtsBridge {
   }
 
   async _connect() {
-    if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN) return true;
+    const s = this.getSettings();
+    const voice = resolveVoiceName(s);
+    if (this.ready && this.ws && this.ws.readyState === WebSocket.OPEN && this.voice === voice) return true;
+    if (this.ws && this.voice !== voice) {
+      try { this.ws.close(1000, 'Voice changed'); } catch {}
+      this.ws = null;
+      this.ready = false;
+    }
     if (this._connecting) return this._connecting;
 
-    const s = this.getSettings();
     const key = cleanApiKey(s.apiKey);
     if (!key) throw new Error('No Gemini API key.');
 
     this._connecting = (async () => {
-      const voice = resolveVoiceName(s);
       let lastErr = null;
       for (const model of modelCandidates(s.liveModel)) {
         try {
           await this._open(model, voice, key);
           this.model = model;
+          this.voice = voice;
           return true;
         } catch (err) {
           lastErr = err;
