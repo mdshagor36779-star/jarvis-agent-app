@@ -1,0 +1,78 @@
+# JARVIS AI Agent — Project Update & Handoff Log (`PROJECT_LOG.md`)
+
+> **IMPORTANT FOR EVERY AI AGENT WORKING IN THIS REPO (`projects/jarvis-agent`):**
+> 1. **Always reply to the user in natural Bangla (বাংলা)** unless they explicitly ask otherwise.
+> 2. **Do not break or remove existing working features** (HUD telemetry, Gemini Live & TTS word-sync, Voice ID, Terminal/Browser/Storage tools, Firebase Auth/Firestore sync). Always read this log and inspect existing code before changing architecture.
+> 3. **Update this `PROJECT_LOG.md` file after every completed task/APK update** so any future AI account or agent has full continuity.
+> 4. **Verify syntax (`node --check js/*.js sw.js`), browser behavior, push to `master`, build APK via `.github/workflows/build-apk.yml` (on code changes), and download `Jarvis-AI.apk` to `/sdcard/Download/Jarvis-AI.apk`** whenever delivering an Android update.
+
+---
+
+## 1. Project Identity & Core Configuration
+
+- **Workspace Path**: `/data/user/0/ai.antigem/files/home/projects/jarvis-agent`
+- **GitHub Repo**: `mdshagor36779-star/jarvis-agent-app` (branch `master`)
+- **Live Web Relay / Pages URL**: `https://mdshagor36779-star.github.io/jarvis-agent-app/`
+- **Android Package ID**: `com.jarvis.agent` (set in [capacitor.config.json](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/capacitor.config.json))
+- **Android Signing**: Persistent signing certificate stored in GitHub Actions Secrets (`JARVIS_SIGN_KEY_PEM`, `JARVIS_SIGN_CERT_PEM`, SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10`). `.github/workflows/build-apk.yml` loads them into `~/.android/debug.keystore` and auto-increments `versionCode` using `GITHUB_RUN_NUMBER + 100` so new APKs update cleanly without uninstalling or losing local data.
+- **Firebase Project**: `jarvis-3f038` (`authDomain: jarvis-3f038.firebaseapp.com`, configured in [js/firebase-config.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/firebase-config.js)).
+  - **Known Auth Caveats**:
+    - Firebase Console on `jarvis-3f038` currently has **Email enumeration protection** enabled, so `signInWithEmailAndPassword` returns `INVALID_LOGIN_CREDENTIALS` (`auth/invalid-credential`) for both unknown phone/email and wrong password on brand-new installs (`js/app.js` detects known local accounts via SHA-256 `jarvis_known_ids` and separates `"mobile number"` vs `"Gmail"` phrasing). Turning off Email enumeration protection in Firebase Console (`Authentication -> Settings -> User actions`) lets Firebase return exact `auth/wrong-password` and `auth/user-not-found` codes on fresh devices too.
+    - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` but has `package_name: "com.jarvis.sk"` and empty `oauth_client: []`; Phone SMS OTP additionally requires Phone Sign-In enabled + `com.jarvis.agent` & SHA-1 added in Firebase Console.
+- **Current Latest Build**: Commit `11c8cc2`, Cache stamp `2026-12-14-10`, GitHub Actions Run `49290063926` (`Jarvis-AI.apk`, `3.8M` in `/sdcard/Download/Jarvis-AI.apk`).
+
+---
+
+## 2. File & Architecture Map
+
+- [index.html](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/index.html) — App shell: `#introHost` (`#boot` loader without skip button), `#lockHost`, `#authHost` (`#authFormBody` + `#authVerifyBox`), `main.app` HUD, `#toolSheet`, `#chatView`, `#drawerView`, `#setView`, `#driveConnect`, and inline `#boot` critical styles matching `hud.css`.
+- [css/tokens.css](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/css/tokens.css), [css/hud.css](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/css/hud.css), [css/agent.css](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/css/agent.css) — Responsive `--s`/`--vh`, native `100dvh`, GPU-friendly panes (`translate3d`), no `backdrop-filter`/`filter: blur` lag traps, `html.kb-open` rule to pause heavy background layers during typing.
+- [js/store.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/store.js) — Persistent state (`jarvis_agent_v2_*`), `VOICE_PERSONAS` (`JARVIS`/`Charon`, `MYRAA`/`Kore`, `ARLO`/`Orus`, `FINN`/`Fenrir`), `resetAccountWorkspace()`.
+- [js/auth.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/auth.js) — Fast `initializeAuth` (`indexedDBLocalPersistence`/`browserLocalPersistence`, skipping slow `iframe.js`), email/phone helpers, Firestore `users/{uid}` & `users/{uid}/files/vault`, `sendEmailVerification` / `resendVerification` / `checkEmailVerified`.
+- [js/app.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/app.js) — Main controller: full boot sequence (`MIN_BOOT_MS = 2100`), Gmail verification gate, `resetWorkspaceForSwitch()`, immediate `flushCloudSave()`, Storage UI (`Mobile Storage` + `JARVIS Storage`), double-back handler (`window.__jarvisBack`), Settings & Chat wiring.
+- [js/hud.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/hud.js) — Scaling, `kb-open` keyboard focus optimization, smart-pausing `rainCanvas`, `initBootAndLock`, hardware telemetry via `JarvisNative`.
+- [js/gemini-live.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/gemini-live.js) & [js/gemini-engine.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/gemini-engine.js) — Gemini Live WebSocket (`bn-BD`/`bn-IN`/`en-US` transcription, `START_SENSITIVITY_HIGH`, `450ms` prefix padding), streaming TTS & STT.
+- [js/drive.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/drive.js) & [android-native/JarvisNative.java](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/android-native/JarvisNative.java) — Google Drive v3 OAuth/folder client and Android native bridge (real file browsing, `StatFs`, external browser OAuth, binary read/write, battery/CPU/thermal telemetry).
+- [.github/workflows/build-apk.yml](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/.github/workflows/build-apk.yml) — CI Capacitor Android generator & APK builder (stages only web assets + `JarvisNative.java` + `JarvisForegroundService.java` + `MainActivity.java`).
+
+---
+
+## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-14 — `11c8cc2` (Boot Sequence, Email OTP Verification, Account Cloud Sync, ARLO/FINN Voices, Bangla STT & Persistent APK Signing)
+- **What was wrong**:
+  1. `firebase-auth.js` `getAuth()` loaded `apis.google.com/js/api.js` and `jarvis-3f038.firebaseapp.com/__/auth/iframe` (~3.3s delay + OAuth console warning), while `#boot` progress bar (`2.8s`) was cut off at `450ms` and had a `SKIP` button.
+  2. Signing up with fake/mistyped Gmail logged users straight in without verifying email ownership.
+  3. Switching accounts or reinstalling left previous user's `apiKey`/workspace in `localStorage` (`data.settings.apiKey || cur.apiKey`), API key saves waited `1500ms` before writing Firestore, and `refreshFromStore()` forgot to re-render Settings/status/LiveTts after cloud restore.
+  4. First-time keyboard tap lagged due to `.auth-aurora { filter: blur(8px) }` and background animation painting while focused.
+  5. Every GitHub Actions APK used a random `~/.android/debug.keystore`, forcing users to uninstall before updating.
+  6. Voice persona list lacked **ARLO** / **FINN** and clipped soft Bangla words.
+- **Fixes implemented**:
+  - Switched `js/auth.js` to `initializeAuth` (`0` browser console warnings/errors verified).
+  - Removed `#skipIntroBtn` (`SKIP`), aligned `.boot-lines` + `.pg` (`1.85s`) with `MIN_BOOT_MS = 2100` so loading always finishes 100% cleanly before Home or Login appears.
+  - Added mandatory Gmail verification (`sendEmailVerification` + `#authVerifyBox`) and blocked common domain typos (`gmial.com`, etc.).
+  - Added `Store.resetAccountWorkspace()`, `resetWorkspaceForSwitch(uid)`, and `flushCloudSave()` so API keys, chats, tasks, memories, and settings strictly stay isolated per Firebase `uid` and sync immediately to Firestore.
+  - Removed `filter: blur(8px)` on `.auth-aurora` and added `html.kb-open` background pause on input focus.
+  - Added **ARLO** (`Orus`) and **FINN** (`Fenrir`) personas alongside **JARVIS** (`Charon`) and **MYRAA** (`Kore`), plus `bn-BD`/`bn-IN`/`en-US` speech transcription hints and `START_SENSITIVITY_HIGH` (`450ms` prefix pad).
+  - Configured persistent APK signing in `.github/workflows/build-apk.yml` using GitHub Secrets (`JARVIS_SIGN_KEY_PEM`, `JARVIS_SIGN_CERT_PEM`) and incrementing `versionCode`.
+
+### 2026-12-14 — `575fcd6` (Performance, GPU Blur Removal, Storage UI Redesign & Cleanup)
+- **What was wrong**: Empty/unstyled `#boot` flash before `hud.css`, `HUD.initBootAndLock()` removing `#introHost` before `render*()`, `backdrop-filter: blur(...)` slowing Android WebView panes & keyboard open, dangling `${chips}` ReferenceError in `renderJarvisFiles()`, duplicate `STORAGE` header, and verbose filler notes.
+- **Fixes implemented**: Matched `<head>` inline `#boot` styles to `hud.css`; removed all `backdrop-filter: blur(...)`; paused `rainCanvas` behind open panes/sheets/auth/inputs; removed JS `--app-h` keyboard thrashing; cleaned Storage cards/badges (`APK`/`ZIP`/`IMG`/`DOC`) and removed filler text.
+
+### 2026-12-14 — `8a390bf` (Storage Tabs/Bar Removal, Blank-Frame Fix, Phone/Password Auth Errors)
+- Removed `[JARVIS STORAGE | MOBILE STORAGE]` tabs and `PHONE STORAGE ... %` bar inside Storage folders; added `‹ STORAGE` breadcrumb & fixed `‹ UP` at rootDir; added `#authHost` reveal before `#boot` fade; updated `authErrorText` + SHA-256 `jarvis_known_ids` for proper `mobile number` vs `Gmail` vs `password` errors.
+
+### 2026-12-14 — `af86619` (Permission Crash Fix, Double-Back Exit, Google Drive OAuth Client Flow)
+- Fixed `SuperNotCalledException` crash on mic/storage permission dialogs by calling `super.onPause()` in `MainActivity.onPause()`; added `OnBackPressedCallback` double-back exit (`window.__jarvisBack`); added Android external-browser Google Drive OAuth flow (`JarvisNative.openExternal` + `com.jarvis.agent://oauth2redirect` + PKCE) and `StatFs`/binary file bridge methods.
+
+### Earlier Core Milestones (`599dac7` .. `b64cfe1`)
+- Word-synchronized TTS & streaming text (`863c38b`), real hardware telemetry via `JarvisNative` without fake values (`99c3b0c`, `ebe6ad0`), GitHub Actions APK pipeline (`eefa930`, `d48d543`), Owner Voice ID & Home tool bar (`6237596`), fast login/restore (`599dac7`).
+
+---
+
+## 4. Planned Next Work (User's Roadmap)
+
+1. **Google Drive Cloud Storage & Downloadable Cloud Tools Server** (after verifying this APK):
+   - Set up user's Google Cloud OAuth Client ID (`jarvis-3f038`) + optional `Download/client_secret*.json` auto-detection (inspired by user's `/sdcard/Download/CloudPlayX-0.7.0-source.zip` `GoogleClientFile.cs` pattern) so **Open Browser** connects Google Drive in one tap with zero manual Client ID entry inside the app.
+   - Build an optional/on-demand cloud tools & large-data storage workflow on Google Drive / free cloud server so Termux / 3D / heavy tool packages live in the cloud instead of filling phone storage.
