@@ -5,8 +5,8 @@
  *   2. DOWNLOADED - Tools saved onto Google Drive (JARVIS STORAGE/Tools/<id>/)
  *   3. SKILLS     - AI skills provided by the downloaded tools
  */
-import { Store } from './store.js?v=2026-12-14-13';
-import { Drive } from './drive.js?v=2026-12-14-13';
+import { Store } from './store.js?v=2026-12-14-14';
+import { Drive } from './drive.js?v=2026-12-14-14';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v1';
