@@ -4,18 +4,18 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-3';
-import { AudioEngine } from './audio.js?v=2026-12-14-3';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-3';
-import { LiveTts } from './live-tts.js?v=2026-12-14-3';
+} from './store.js?v=2026-12-14-4';
+import { AudioEngine } from './audio.js?v=2026-12-14-4';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-4';
+import { LiveTts } from './live-tts.js?v=2026-12-14-4';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-3';
-import { HUD } from './hud.js?v=2026-12-14-3';
-import { Auth } from './auth.js?v=2026-12-14-3';
-import { VoiceID } from './voice-id.js?v=2026-12-14-3';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-3';
-import { Drive } from './drive.js?v=2026-12-14-3';
+} from './gemini-engine.js?v=2026-12-14-4';
+import { HUD } from './hud.js?v=2026-12-14-4';
+import { Auth } from './auth.js?v=2026-12-14-4';
+import { VoiceID } from './voice-id.js?v=2026-12-14-4';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-4';
+import { Drive } from './drive.js?v=2026-12-14-4';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1761,6 +1761,9 @@ function finishBootLoader() {
 
 let cloudRestoreDone = false;
 let cloudRestorePromise = null;
+// Filled by the login handler when its workspace check already downloaded the
+// account document, so entering the app does not read Firestore twice.
+let prefetchedCloudData = null;
 // Cloud restore must finish before this device writes anything back. Otherwise
 // a fresh install (empty local storage) can overwrite the account's real cloud
 // workspace before the download completes — the reason restored data went
@@ -1774,7 +1777,10 @@ async function syncCloudToLocal() {
       // Cloud must never block the app. If it is slow, try once more; when it
       // still fails, keep cloud writes locked so local emptiness cannot
       // destroy the account data. The Storage tool can retry later.
-      let data = null;
+      let data = prefetchedCloudData;
+      prefetchedCloudData = null;
+      if (data && typeof data === 'object') readSucceeded = true;
+      else data = null;
       for (let attempt = 0; attempt < 2 && data === null; attempt++) {
         let timedOut = false;
         try {
@@ -1906,12 +1912,12 @@ async function handleAuthSubmit() {
       // instead of opening an empty app that looks like a successful login.
       let data;
       try {
-        // A slow Firestore read must not freeze the login button. If the
-        // read does not finish in time, the cloud restore continues in the
-        // background after entry.
+        // Login must finish in under two seconds. A Firestore read is usually
+        // much faster; if it is slow, the validated credentials still open the
+        // app and the workspace restores in the background.
         data = await Promise.race([
           Auth.loadUserData(),
-          new Promise((resolve) => setTimeout(() => resolve(undefined), 3500)),
+          new Promise((resolve) => setTimeout(() => resolve(undefined), 1200)),
         ]);
       } catch (e) { data = undefined; }
       if (data === null || (data && !workspaceLooksReal(data))) {
@@ -1922,6 +1928,9 @@ async function handleAuthSubmit() {
           { code: 'auth/user-not-found' }
         );
       }
+      // Reuse this read for the restore so entering the app does not need a
+      // second Firestore round trip.
+      if (data && typeof data === 'object') prefetchedCloudData = data;
     } else {
       signedIn = await Auth.signUp({ method: authMethod, identifier, password });
     }
@@ -3243,7 +3252,7 @@ async function boot() {
   hideAuth();
 
   const t0 = performance.now();
-  const MIN_BOOT_MS = 1100;
+  const MIN_BOOT_MS = 700;
   let initRes = null;
   let initErr = null;
 
