@@ -97,6 +97,8 @@ export const DEFAULT_SETTINGS = {
   ownerLock: false,
   ownerOutside: false,
   voiceProfiles: [],
+  ghToolRepo: 'mdshagor36779-star/jarvis-tools-server',
+  ghToolToken: '',
 };
 
 function lsRead(key, fallback) {

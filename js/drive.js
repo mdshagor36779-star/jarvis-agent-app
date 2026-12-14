@@ -36,6 +36,7 @@ const JARVIS_FOLDERS = [
   'Media/Video',
   'Downloads',
   'Backups',
+  'Tools',
 ];
 
 let folderCache = null;
@@ -507,6 +508,14 @@ export const Drive = {
       body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parent] }),
     });
     return res.json();
+  },
+
+  async ensureSubfolder(path) {
+    let parent = await rootFolder();
+    for (const part of String(path || '').split('/').filter(Boolean)) {
+      parent = await ensureFolder(part, parent);
+    }
+    return parent;
   },
 
   async upload(name, text, parentId) {

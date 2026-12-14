@@ -23,12 +23,12 @@
     #boot .boot-lines div{display:flex;justify-content:space-between;opacity:0}
     #boot .pg{width:100%;height:3px;background:#0b3a52;border-radius:2px;overflow:hidden}
   </style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-11">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-12">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-11">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-11">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-11">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-12">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-12">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-12">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -260,6 +260,9 @@
         </button>
         <button type="button" class="tb-ico" id="btnTopStorage" aria-label="Storage" title="Storage">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M3 11h18"/></svg>
+        </button>
+        <button type="button" class="tb-ico" id="btnTopTools" aria-label="Tools" title="Tool Server">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>
         </button>
       </div>
       <button type="button" class="tb-ico tb-main" id="btnOpenSettings" aria-label="Settings" title="Settings">
@@ -512,7 +515,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-11';
+      var BUILD = '2026-12-14-12';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -535,6 +538,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = window.JARVIS_DRIVE_CLIENT_ID || "";</script>
-  <script type="module" src="./js/app.js?v=2026-12-14-11"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-12"></script>
 </body>
 </html>

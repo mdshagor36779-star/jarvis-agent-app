@@ -20,7 +20,8 @@
     - Firebase Console on `jarvis-3f038` currently has **Email enumeration protection** enabled, so `signInWithEmailAndPassword` returns `INVALID_LOGIN_CREDENTIALS` (`auth/invalid-credential`) for both unknown phone/email and wrong password on brand-new installs (`js/app.js` detects known local accounts via SHA-256 `jarvis_known_ids` and separates `"mobile number"` vs `"Gmail"` phrasing). Turning off Email enumeration protection in Firebase Console (`Authentication -> Settings -> User actions`) lets Firebase return exact `auth/wrong-password` and `auth/user-not-found` codes on fresh devices too.
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
-- **Current Latest Build**: Cache stamp `2026-12-14-11` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
+- **Current Latest Build**: Cache stamp `2026-12-14-12` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -33,12 +34,17 @@
 - [js/app.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/app.js) — Main controller: full boot sequence (`MIN_BOOT_MS = 2100`), Gmail verification gate, `resetWorkspaceForSwitch()`, immediate `flushCloudSave()`, Storage UI (`Mobile Storage` + `JARVIS Storage`), double-back handler (`window.__jarvisBack`), Settings & Chat wiring.
 - [js/hud.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/hud.js) — Scaling, `kb-open` keyboard focus optimization, smart-pausing `rainCanvas`, `initBootAndLock`, hardware telemetry via `JarvisNative`.
 - [js/gemini-live.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/gemini-live.js) & [js/gemini-engine.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/gemini-engine.js) — Gemini Live WebSocket (`bn-BD`/`bn-IN`/`en-US` transcription, `START_SENSITIVITY_HIGH`, `450ms` prefix padding), streaming TTS & STT.
-- [js/drive.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/drive.js) & [android-native/JarvisNative.java](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/android-native/JarvisNative.java) — Google Drive v3 OAuth/folder client and Android native bridge (real file browsing, `StatFs`, external browser OAuth, binary read/write, battery/CPU/thermal telemetry).
+- [js/tool-server.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/tool-server.js) — Private GitHub Tool Server client & empty-state store UI (`#btnTopTools`, `mdshagor36779-star/jarvis-tools-server`), token stored in user's Firestore-synced settings (`ghToolToken`), ready to download tools/weights directly into Google Drive (`JARVIS STORAGE/Tools/<id>/`).
+- [js/drive.js](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/js/drive.js) & [android-native/JarvisNative.java](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/android-native/JarvisNative.java) — Google Drive v3 OAuth/folder client and Android native bridge (real file browsing, `StatFs`, external browser OAuth, binary read/write, `ensureSubfolder`, battery/CPU/thermal telemetry).
 - [.github/workflows/build-apk.yml](file:///data/user/0/ai.antigem/files/home/projects/jarvis-agent/.github/workflows/build-apk.yml) — CI Capacitor Android generator & APK builder (stages only web assets + `JarvisNative.java` + `JarvisForegroundService.java` + `MainActivity.java`).
 
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-14 — `2026-12-14-12` (Private GitHub Tool Server & In-App TOOLS Panel UI)
+- Created private repository `https://github.com/mdshagor36779-star/jarvis-tools-server` (`isPrivate: true`, empty `tools: []` in `registry.json`, `schemas/tool-manifest.schema.json`, standalone `index.html` UI, `tools/.gitkeep`).
+- Added `#btnTopTools` in the home top bar (`index.html`, `css/hud.css`), `js/tool-server.js` (empty-state Private Tool Server UI, private GitHub Token setup synced per user in Firestore settings `ghToolRepo`/`ghToolToken`, Google Drive `JARVIS STORAGE/Tools/<id>/` delivery pipeline via `Drive.ensureSubfolder` + `Drive.uploadBinary`), and `Store` settings fields (`js/store.js`).
 
 ### 2026-12-14 — `2026-12-14-11` (Auto-Connect API Key, Faster Voice/Live Pipeline, Clean MYRAA/ARLO/FINN Voices, Phone SMS OTP Panel & Storage UI Polish)
 - **What was wrong**:
