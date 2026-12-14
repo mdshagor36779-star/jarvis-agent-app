@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-12';
-import { AudioEngine } from './audio.js?v=2026-12-14-12';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-12';
-import { LiveTts } from './live-tts.js?v=2026-12-14-12';
+} from './store.js?v=2026-12-14-13';
+import { AudioEngine } from './audio.js?v=2026-12-14-13';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-13';
+import { LiveTts } from './live-tts.js?v=2026-12-14-13';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-12';
-import { HUD } from './hud.js?v=2026-12-14-12';
-import { Auth } from './auth.js?v=2026-12-14-12';
-import { VoiceID } from './voice-id.js?v=2026-12-14-12';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-12';
-import { Drive } from './drive.js?v=2026-12-14-12';
-import { ToolServer } from './tool-server.js?v=2026-12-14-12';
+} from './gemini-engine.js?v=2026-12-14-13';
+import { HUD } from './hud.js?v=2026-12-14-13';
+import { Auth } from './auth.js?v=2026-12-14-13';
+import { VoiceID } from './voice-id.js?v=2026-12-14-13';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-13';
+import { Drive } from './drive.js?v=2026-12-14-13';
+import { ToolServer } from './tool-server.js?v=2026-12-14-13';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1685,6 +1685,8 @@ function setAuthBusy(busy, label) {
   if (t) t.textContent = label || (authMode === 'login' ? 'LOG IN' : 'CREATE ACCOUNT');
 }
 
+const authDraftId = { gmail: '', phone: '' };
+
 function updateAuthUI() {
   const isPhone = authMethod === 'phone';
   const signup = authMode === 'signup';
@@ -1698,6 +1700,7 @@ function updateAuthUI() {
   }
   const passEl = $('authPass');
   if (passEl) passEl.autocomplete = signup ? 'new-password' : 'current-password';
+  if ($('authPass2Field')) $('authPass2Field').hidden = !signup;
   if ($('authTitle')) $('authTitle').textContent = signup ? 'Create your account' : 'Welcome back';
   if ($('authSub')) $('authSub').textContent = signup
     ? 'Set up your private cloud workspace.'
@@ -1705,7 +1708,6 @@ function updateAuthUI() {
   if ($('authSwitchTxt')) $('authSwitchTxt').textContent = signup ? 'Already have an account?' : 'New to Jarvis?';
   const toggle = $('btnAuthToggle');
   if (toggle) toggle.textContent = signup ? 'Log in' : 'Create an account';
-  if ($('authOtpLoginRow')) $('authOtpLoginRow').hidden = !(isPhone && !signup);
   setAuthBusy(false, signup ? 'CREATE ACCOUNT' : 'LOG IN');
   document.querySelectorAll('[data-auth-tab]').forEach(b => b.classList.toggle('active', b.dataset.authTab === authMethod));
   setAuthMsg('');
@@ -2069,6 +2071,13 @@ async function handleAuthSubmit() {
   const password = $('authPass').value;
   const invalid = validateAuthInput(identifier, password);
   if (invalid) { setAuthMsg(invalid); return; }
+  if (authMode === 'signup') {
+    const pass2 = $('authPass2')?.value || '';
+    if (password !== pass2) {
+      setAuthMsg('Passwords do not match. Re-enter the same password.');
+      return;
+    }
+  }
 
   setAuthBusy(true, authMode === 'login' ? 'LOGGING IN…' : 'CREATING…');
   setAuthMsg(authMode === 'login' ? 'Signing in…' : 'Creating your account…', true);
@@ -2077,8 +2086,6 @@ async function handleAuthSubmit() {
     if (!Auth.ready) await Auth.init();
     let signedIn = null;
     if (authMode === 'login') {
-      // Login never creates an account. Only the explicit Create account
-      // button is allowed to sign a new email up.
       signedIn = await Auth.signIn({ method: authMethod, identifier, password });
       if (needsEmailVerification(signedIn)) {
         authSubmitInFlight = false;
@@ -2087,27 +2094,27 @@ async function handleAuthSubmit() {
         showVerifyBox(signedIn.email);
         return;
       }
-      // A login must lead to a real, saved workspace. Accounts left behind by
-      // the old auto-create behaviour have no workspace, so they are refused
-      // instead of opening an empty app that looks like a successful login.
-      let data;
-      try {
-        data = await Promise.race([
-          Auth.loadUserData(),
-          new Promise((resolve) => setTimeout(() => resolve(undefined), 2400)),
-        ]);
-      } catch (e) { data = undefined; }
-      if (data === null || (data && !workspaceLooksReal(data))) {
-        try { await Auth.signOut(); } catch {}
-        _authHandledUser = false;
-        throw Object.assign(
-          new Error(authMethod === 'phone'
-            ? 'No saved account found for this mobile number. Tap "Create an account" if it is new.'
-            : 'No saved account found for this Gmail address. Tap "Create an account" if it is new.'),
-          { code: 'auth/user-not-found' }
-        );
+      const alreadyKnown = await isKnownIdentifier(authMethod, identifier);
+      if (!alreadyKnown) {
+        let data;
+        try {
+          data = await Promise.race([
+            Auth.loadUserData(),
+            new Promise((resolve) => setTimeout(() => resolve(undefined), 700)),
+          ]);
+        } catch (e) { data = undefined; }
+        if (data === null || (data && !workspaceLooksReal(data))) {
+          try { await Auth.signOut(); } catch {}
+          _authHandledUser = false;
+          throw Object.assign(
+            new Error(authMethod === 'phone'
+              ? 'No saved account found for this mobile number. Tap "Create an account" if it is new.'
+              : 'No saved account found for this Gmail address. Tap "Create an account" if it is new.'),
+            { code: 'auth/user-not-found' }
+          );
+        }
+        if (data && typeof data === 'object') prefetchedCloudData = data;
       }
-      if (data && typeof data === 'object') prefetchedCloudData = data;
     } else {
       if (authMethod === 'phone') {
         setAuthBusy(true, 'SENDING OTP…');
@@ -2157,7 +2164,10 @@ function workspaceLooksReal(data) {
 
 function initAuthUI() {
   document.querySelectorAll('[data-auth-tab]').forEach(b => b.addEventListener('click', () => {
+    const idEl = $('authId');
+    if (idEl) authDraftId[authMethod] = idEl.value;
     authMethod = b.dataset.authTab;
+    if (idEl) idEl.value = authDraftId[authMethod] || '';
     updateAuthUI();
   }));
   $('btnAuthToggle')?.addEventListener('click', () => {
@@ -2214,29 +2224,6 @@ function initAuthUI() {
     try { await Auth.signOut(); } catch {}
     hideVerifyBox();
     updateAuthUI();
-  });
-  $('btnAuthOtpLogin')?.addEventListener('click', async () => {
-    const identifier = ($('authId')?.value || '').trim();
-    if (!identifier || /[a-zA-Z]/.test(identifier) || identifier.replace(/\D/g, '').length < 10) {
-      setAuthMsg('Enter a valid 10–15 digit mobile number first.');
-      $('authId')?.focus();
-      return;
-    }
-    setAuthBusy(true, 'SENDING OTP…');
-    setAuthMsg('Sending SMS OTP to your mobile…', true);
-    authSubmitInFlight = true;
-    try {
-      if (!Auth.ready) await Auth.init();
-      const e164 = await Auth.sendPhoneOtp(identifier);
-      pendingOtpSession = { identifier, password: '', e164, isSignUp: false };
-      authSubmitInFlight = false;
-      setAuthBusy(false);
-      showOtpBox(e164);
-    } catch (e) {
-      authSubmitInFlight = false;
-      setAuthBusy(false);
-      setAuthMsg(authErrorText(e, 'phone'));
-    }
   });
   const submitOtpCode = async () => {
     const code = ($('authOtpCode')?.value || '').replace(/\D/g, '');
@@ -2576,11 +2563,12 @@ function init() {
     go();
   });
 
+  const renderToolsPanel = () => {
+    openTool('TOOLS', ToolServer.renderHtml());
+    ToolServer.bind($('toolBody'), renderToolsPanel, toast);
+  };
+
   $('btnTopTools')?.addEventListener('click', () => {
-    const renderToolsPanel = () => {
-      openTool('TOOLS', ToolServer.renderHtml());
-      ToolServer.bind($('toolBody'), renderToolsPanel, toast);
-    };
     renderToolsPanel();
     if (Store.getSettings().ghToolToken) {
       ToolServer.syncRegistry().then(() => {
@@ -2667,11 +2655,15 @@ function init() {
       f.dir ? '›' : '⇩'
     )).join('') : fmEmpty('Empty folder');
     return `
+      <div class="fm-topbar">
+        ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn" data-fm-drive-up="1">‹ Back</button>` : '<span></span>'}
+        <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+      </div>
       <div class="fm-search-row">
         <input id="fmDriveSearch" type="search" placeholder="Search files…" value="${escapeHtml(fm.driveQuery || '')}">
         <button type="button" class="tool-btn" data-fm="drive-search">SEARCH</button>
       </div>
-      <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span data-fm-drive-root="1">JARVIS Storage</span>${fm.drivePath.map((p,i)=>`<span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
+      <div class="fm-path"><span data-fm-drive-root="1">JARVIS Storage</span>${fm.drivePath.map((p,i)=>`<span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
       <div class="fm-list">${rows}</div>
       ${fm.preview ? `
         <div class="tool-row" style="margin-top:12px">
@@ -2684,7 +2676,6 @@ function init() {
         <div class="tool-actions">
           <button type="button" class="tool-btn primary" data-fm="drive-organize">ORGANIZE</button>
           <button type="button" class="tool-btn" data-fm="drive-sync">SYNC</button>
-          <button type="button" class="tool-btn" data-fm="drive-refresh">REFRESH</button>
           <button type="button" class="tool-btn" data-fm="drive-disconnect">LOG OUT</button>
         </div>
       </div>`;
@@ -2694,7 +2685,10 @@ function init() {
     const connected = Drive.connected();
     if (!connected) {
       return `
-        <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span class="fm-path-cur">JARVIS Storage</span></div>
+        <div class="fm-topbar">
+          <span></span>
+          <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+        </div>
         <div class="fm-link-hero">
           <div class="fm-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
           <h3>LOGIN YOUR GOOGLE DRIVE</h3>
@@ -2732,29 +2726,25 @@ function init() {
       if (!fm.mobileGranted) {
         return `
           <div class="fm-perm-wrap">
-            <div class="fm-perm-top">
-              <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span class="fm-path-cur">Mobile Storage</span></div>
-            </div>
             <div class="fm-link-hero">
               <div class="fm-link-icon" style="color:#7dffbf;background:rgba(70,200,140,.14)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><rect x="9.25" y="10" width="5.5" height="6.8" rx="1.1"/></svg></div>
               <h3>MOBILE STORAGE</h3>
               <p>Allow file permission to browse your phone folders and files.</p>
               <button type="button" class="fm-link-btn" data-fm="mobile-permission">ALLOW PERMISSION</button>
-              <div class="tool-actions" style="margin-top:10px">
-                <button type="button" class="tool-btn" data-fm="mobile-refresh">REFRESH</button>
-              </div>
             </div>
           </div>`;
       }
       let data = null;
       try { data = JSON.parse(nat.listDir(fm.mobilePath || '')); } catch { data = null; }
+      const rootDir = (stateInfo?.root || '/storage/emulated/0').replace(/\/+$/, '');
       if (!data || !data.ok) {
-        return `<div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage</span></div>
-          <div class="fm-empty">${escapeHtml(data?.error || 'Could not open folder.')}</div>
-          <div class="tool-actions"><button type="button" class="tool-btn" data-fm="mobile-up">‹ UP</button><button type="button" class="tool-btn" data-fm="mobile-permission">PERMISSIONS</button></div>`;
+        return `<div class="fm-topbar">
+            <button type="button" class="fm-nav-btn" data-fm-mobile-jump="${escapeHtml(rootDir)}">‹ Back</button>
+            <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+          </div>
+          <div class="fm-empty">${escapeHtml(data?.error || 'Could not open folder.')}</div>`;
       }
-      const rootDir = stateInfo?.root || '/storage/emulated/0';
-      fm.mobilePath = data.path || fm.mobilePath || rootDir;
+      fm.mobilePath = (data.path || fm.mobilePath || rootDir).replace(/\/+$/, '') || '/';
       const quickPaths = [
         ['Internal', rootDir],
         ['Download', rootDir + '/Download'],
@@ -2770,13 +2760,18 @@ function init() {
         e.dir ? '›' : '👁'
       )).join('');
       const curPath = fm.mobilePath || data.path || '/';
+      const canGoUp = curPath.replace(/\/+$/, '') !== rootDir && curPath.length > rootDir.length;
       const isAndroidRestricted = /\/Android\/(data|obb)\/?$/i.test(curPath);
       const emptyMsg = isAndroidRestricted
         ? 'Android 11+ OS restricts access to /Android/data and /Android/obb app folders.'
-        : 'Empty folder';
+        : 'Empty folder · Pull down to refresh';
       return `
-        <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
-        <div class="fm-path"><span data-fm-pick-root="1">‹ Storage</span><span data-fm-mobile-up="1">‹ Up</span><span class="fm-path-cur">${escapeHtml(curPath)}</span></div>
+        <div class="fm-topbar">
+          ${canGoUp ? `<button type="button" class="fm-nav-btn" data-fm-mobile-up="1">‹ Back</button>` : '<span></span>'}
+          <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+        </div>
+        <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip ${curPath === p ? 'active' : ''}" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
+        <div class="fm-path"><span class="fm-path-cur">${escapeHtml(curPath)}</span></div>
         <div class="fm-list">${rows || fmEmpty(emptyMsg)}</div>
         ${fm.preview ? `
           <div class="tool-row" style="margin-top:12px">
@@ -2882,27 +2877,40 @@ function init() {
 
   $('btnTopStorage')?.addEventListener('click', () => openStorage());
 
+  $('driveJsonPick')?.addEventListener('change', async (e) => {
+    const file = e.target?.files?.[0];
+    if (!file) return;
+    try {
+      const txt = await file.text();
+      const imp = Drive.importClientJson(txt);
+      if (!imp.ok) { toast(imp.error); return; }
+      if ($('driveClientId')) $('driveClientId').value = imp.clientId;
+      if ($('driveClientSecret')) $('driveClientSecret').value = Drive.clientSecret();
+      if ($('driveJsonStatus')) $('driveJsonStatus').textContent = `Loaded ${file.name}${imp.projectId ? ' · ' + imp.projectId : ''}`;
+      try { if (Auth.currentUser()) Auth.saveUserData({ driveClientId: imp.clientId }); } catch {}
+      toast('Google Drive JSON loaded! Tap Open Browser.');
+    } catch {
+      toast('Could not read selected JSON file.');
+    }
+    e.target.value = '';
+  });
+
   // Drive connect panel buttons (outside toolBody)
   $('driveConnect')?.addEventListener('click', async (e) => {
     const act = e.target.closest('[data-fm]')?.dataset.fm;
     if (!act) { if (e.target.id === 'driveConnect') $('driveConnect').hidden = true; return; }
     if (act === 'drive-cancel') { $('driveConnect').hidden = true; return; }
-    if (act === 'drive-copy-uri') {
-      const uri = Drive.redirectUri();
-      try { await navigator.clipboard.writeText(uri); toast('Redirect URI copied!'); } catch { toast(uri); }
-      return;
-    }
-    if (act === 'drive-open-console') {
-      const consoleUrl = 'https://console.cloud.google.com/apis/credentials?project=jarvis-3f038';
-      if (window.JarvisNative?.openExternal) window.JarvisNative.openExternal(consoleUrl);
-      else window.open(consoleUrl, '_blank');
+    if (act === 'drive-load-json') {
+      $('driveJsonPick')?.click();
       return;
     }
     if (act === 'drive-save-id') {
       const val = ($('driveClientId')?.value || '').trim();
-      const r = Drive.setClientId(val);
+      const sec = ($('driveClientSecret')?.value || '').trim();
+      const r = Drive.setClientId(val, sec);
       if (!r.ok) { toast(r.error); return; }
-      toast('Client ID saved! Now tap Open Browser.');
+      if (sec) Drive.setRedirectMode('loopback');
+      toast('Credentials saved! Now tap Open Browser.');
       const adv = $('driveAdv'); if (adv) adv.open = false;
       try { if (Auth.currentUser()) Auth.saveUserData({ driveClientId: val }); } catch {}
       renderStorage();
@@ -2911,9 +2919,14 @@ function init() {
     if (act === 'drive-connect') {
       if (!Drive.configured() && window.JARVIS_DRIVE_CLIENT_ID) Drive.setClientId(window.JARVIS_DRIVE_CLIENT_ID);
       if (!Drive.configured()) {
+        const scanned = Drive.scanDownloadClientJson?.();
+        if (scanned?.ok) {
+          if ($('driveJsonStatus')) $('driveJsonStatus').textContent = `Auto-loaded ${scanned.fileName}`;
+        }
+      }
+      if (!Drive.configured()) {
         const adv = $('driveAdv'); if (adv) adv.open = true;
-        toast('Paste your Google OAuth Client ID once, save it, then tap Open Browser.');
-        try { $('driveClientId')?.focus({preventScroll:true}); } catch { $('driveClientId')?.focus(); }
+        toast('Import client_secret.json or save your Google Client ID first.');
         return;
       }
       try {
@@ -2979,6 +2992,50 @@ function init() {
     if (document.visibilityState === 'visible') recheckMobileAccess();
   });
 
+  // Pull-to-refresh inside Storage and Tools screens (no manual Refresh button needed)
+  (() => {
+    const bodyEl = $('toolBody');
+    if (!bodyEl) return;
+    let startY = 0;
+    let pulling = false;
+    let bar = null;
+    bodyEl.addEventListener('touchstart', (e) => {
+      pulling = bodyEl.scrollTop <= 2 && e.touches?.length === 1;
+      if (pulling) startY = e.touches[0].clientY;
+    }, { passive: true });
+    bodyEl.addEventListener('touchmove', (e) => {
+      if (!pulling || !e.touches?.length) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy > 38 && bodyEl.scrollTop <= 2) {
+        if (!bar) {
+          bar = document.createElement('div');
+          bar.className = 'ptr-bar show';
+          bodyEl.prepend(bar);
+        }
+        bar.textContent = dy > 75 ? 'Release to refresh' : 'Pull down to refresh…';
+      }
+    }, { passive: true });
+    bodyEl.addEventListener('touchend', async (e) => {
+      if (!pulling) return;
+      const endY = e.changedTouches?.[0]?.clientY || startY;
+      const dy = endY - startY;
+      pulling = false;
+      if (bar) { try { bar.remove(); } catch {} bar = null; }
+      if (dy > 75 && bodyEl.scrollTop <= 2 && !toolSheet?.hidden) {
+        const title = $('toolTitle')?.textContent;
+        if (title === 'STORAGE') {
+          if (fm.root === 'jarvis' && Drive.connected()) await loadDriveFolder(fm.driveFolderId || null);
+          else renderStorage();
+          toast('Refreshed');
+        } else if (title === 'TOOLS') {
+          await ToolServer.syncRegistry();
+          renderToolsPanel();
+          toast('Synced tools');
+        }
+      }
+    }, { passive: true });
+  })();
+
   $('toolBody')?.addEventListener('click', async (e) => {
     const t = e.target;
     if (t.closest('[data-fm-pick-root]')) { openStorage(); return; }
@@ -2993,9 +3050,10 @@ function init() {
     if (t.closest('[data-fm-mobile-up]')) {
       const base = (fm.mobilePath || '').replace(/\/+$/, '');
       let rootDir = '/storage/emulated/0';
-      try { rootDir = JSON.parse(nativeStorage().storageState()).root || rootDir; } catch {}
+      try { rootDir = (JSON.parse(nativeStorage().storageState()).root || rootDir).replace(/\/+$/, ''); } catch {}
       if (!base || base === rootDir || base.length <= rootDir.length) {
-        openStorage();
+        fm.mobilePath = rootDir;
+        renderStorage();
         return;
       }
       const cut = base.lastIndexOf('/');
@@ -3005,11 +3063,22 @@ function init() {
       return;
     }
 
+    if (t.closest('[data-fm-drive-up]')) {
+      if (fm.drivePath && fm.drivePath.length > 0) {
+        fm.drivePath = fm.drivePath.slice(0, -1);
+        const parent = fm.drivePath.length ? fm.drivePath[fm.drivePath.length - 1].id : (fm.driveRootId || null);
+        loadDriveFolder(parent);
+      }
+      return;
+    }
+
     const mobileJump = t.closest('[data-fm-mobile-jump]');
     if (mobileJump) {
-      fm.mobilePath = mobileJump.dataset.fmMobileJump || '';
+      fm.mobilePath = (mobileJump.dataset.fmMobileJump || '').replace(/\/+$/, '');
       fm.preview = null;
       renderStorage();
+      const bodyEl = $('toolBody');
+      if (bodyEl) bodyEl.scrollTop = 0;
       return;
     }
 
@@ -3225,26 +3294,20 @@ function init() {
       } catch (err) { toast(err.message || 'Organize failed.'); }
       return;
     }
-    if (act === 'mobile-refresh') {
-      try { fm.mobileGranted = !!JSON.parse(nativeStorage().storageState()).allFiles; } catch { fm.mobileGranted = false; }
-      if (!fm.mobileGranted) toast('Access not granted yet.');
-      renderStorage();
-      return;
-    }
-
     // ---- Google Drive ----
     if (act === 'drive-open') {
       const sheet = $('driveConnect');
       if (sheet) sheet.hidden = false;
-      const uri = $('driveRedirectUri');
-      if (uri) uri.textContent = Drive.redirectUri();
+      const scanned = Drive.scanDownloadClientJson?.();
+      if ($('driveJsonStatus')) {
+        $('driveJsonStatus').textContent = scanned?.ok
+          ? `Detected in Download: ${scanned.fileName}`
+          : (Drive.configured() ? 'Google Drive OAuth key saved.' : '');
+      }
       const inp = $('driveClientId');
-      if (inp && !inp.value) inp.value = Drive.clientId() || window.JARVIS_DRIVE_CLIENT_ID || '';
-      return;
-    }
-    if (act === 'drive-refresh') {
-      if (Drive.connected()) loadDriveFolder(fm.driveFolderId || null);
-      else renderStorage();
+      if (inp) inp.value = Drive.clientId() || window.JARVIS_DRIVE_CLIENT_ID || '';
+      const sec = $('driveClientSecret');
+      if (sec) sec.value = Drive.clientSecret?.() || '';
       return;
     }
     if (act === 'drive-disconnect') {
@@ -3364,6 +3427,50 @@ function init() {
   });
 
   // Preview a file chosen with the browser folder picker.
+  // Pull-to-refresh inside Storage and Tools screens (no manual Refresh button needed)
+  (() => {
+    const bodyEl = $('toolBody');
+    if (!bodyEl) return;
+    let startY = 0;
+    let pulling = false;
+    let bar = null;
+    bodyEl.addEventListener('touchstart', (e) => {
+      pulling = bodyEl.scrollTop <= 2 && e.touches?.length === 1;
+      if (pulling) startY = e.touches[0].clientY;
+    }, { passive: true });
+    bodyEl.addEventListener('touchmove', (e) => {
+      if (!pulling || !e.touches?.length) return;
+      const dy = e.touches[0].clientY - startY;
+      if (dy > 38 && bodyEl.scrollTop <= 2) {
+        if (!bar) {
+          bar = document.createElement('div');
+          bar.className = 'ptr-bar show';
+          bodyEl.prepend(bar);
+        }
+        bar.textContent = dy > 75 ? 'Release to refresh' : 'Pull down to refresh…';
+      }
+    }, { passive: true });
+    bodyEl.addEventListener('touchend', async (e) => {
+      if (!pulling) return;
+      const endY = e.changedTouches?.[0]?.clientY || startY;
+      const dy = endY - startY;
+      pulling = false;
+      if (bar) { try { bar.remove(); } catch {} bar = null; }
+      if (dy > 75 && bodyEl.scrollTop <= 2 && !toolSheet?.hidden) {
+        const title = $('toolTitle')?.textContent;
+        if (title === 'STORAGE') {
+          if (fm.root === 'jarvis' && Drive.connected()) await loadDriveFolder(fm.driveFolderId || null);
+          else renderStorage();
+          toast('Refreshed');
+        } else if (title === 'TOOLS') {
+          await ToolServer.syncRegistry();
+          renderToolsPanel();
+          toast('Synced tools');
+        }
+      }
+    }, { passive: true });
+  })();
+
   $('toolBody')?.addEventListener('click', async (e) => {
     const picked = e.target.closest('[data-fm-picked]');
     if (!picked) return;

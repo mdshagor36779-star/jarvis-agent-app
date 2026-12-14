@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-12';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-13';
 
 let app = null;
 let auth = null;

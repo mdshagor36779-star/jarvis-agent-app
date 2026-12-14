@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-14-12';
+import { Store } from './store.js?v=2026-12-14-13';
 
 export const HUD = {
   initLayoutScaling() {
@@ -54,7 +54,10 @@ export const HUD = {
       const tag = e.target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') {
         clearTimeout(kbTimer);
-        document.documentElement.classList.add('kb-open');
+        window.__jarvisInputFocused = true;
+        kbTimer = setTimeout(() => {
+          document.documentElement.classList.add('kb-open');
+        }, 180);
       }
     });
     document.addEventListener('focusout', () => {
@@ -62,10 +65,11 @@ export const HUD = {
       kbTimer = setTimeout(() => {
         const tag = document.activeElement?.tagName;
         if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          window.__jarvisInputFocused = false;
           document.documentElement.classList.remove('kb-open');
         }
         resetScroll();
-      }, 90);
+      }, 120);
     });
   },
 
@@ -512,32 +516,28 @@ export const HUD = {
 
     const tickSys = () => {
       const native = readNative();
-      if (native && native.cpuLoad != null && Number.isFinite(Number(native.cpuLoad))) {
-        const cpu = clampPct(Number(native.cpuLoad));
-        const gpu = native.gpuLoad == null ? NaN : Number(native.gpuLoad);
-        setRow('cpuv', 'cpub', `${cores ? cores + 'C · ' : ''}${cpu}%`, cpu);
-        if (Number.isFinite(gpu)) setRow('gpuv', 'gpub', `${clampPct(gpu)}%`, gpu);
-        else setRow('gpuv', 'gpub', 'N/A', 0);
-        const temp = native.tempC == null ? null : Number(native.tempC);
-        paintTemp(Number.isFinite(temp) ? temp : null, false, native.tempSource || '');
-        return;
-      }
-
-      // CPU: share of each second the main thread was blocked. Three real
-      // signals are combined so a stalled frame cannot be missed.
       const lagPct = avg(lagSamples) / LAG_STEP * 100;
       const longPct = longMs / 2000 * 100;
       const jankPct = jankMs / 2000 * 100;
       longMs = 0;
       jankMs = 0;
-      const cpuPct = clampPct(Math.max(lagPct, longPct, jankPct));
-      setRow('cpuv', 'cpub', `${cores ? cores + 'C · ≈' : '≈'}${cpuPct}%`, cpuPct);
+      const jsCpuPct = clampPct(Math.max(lagPct, longPct, jankPct));
+      const jsGpuPct = clampPct(((peakFps - Math.min(fps, peakFps)) / peakFps) * 100);
 
-      // GPU: missed frames against the panel's refresh rate.
-      const gpuPct = clampPct(((peakFps - Math.min(fps, peakFps)) / peakFps) * 100);
-      setRow('gpuv', 'gpub', `≈${gpuPct}%`, gpuPct);
+      if (native) {
+        const hasCpu = native.cpuLoad != null && Number.isFinite(Number(native.cpuLoad));
+        const hasGpu = native.gpuLoad != null && Number.isFinite(Number(native.gpuLoad));
+        const cpu = hasCpu ? clampPct(Number(native.cpuLoad)) : jsCpuPct;
+        const gpu = hasGpu ? clampPct(Number(native.gpuLoad)) : jsGpuPct;
+        setRow('cpuv', 'cpub', `${cores ? cores + 'C · ' : ''}${hasCpu ? '' : '≈'}${cpu}%`, cpu);
+        setRow('gpuv', 'gpub', `${hasGpu ? '' : '≈'}${gpu}%`, gpu);
+        const temp = native.tempC == null ? null : Number(native.tempC);
+        paintTemp(Number.isFinite(temp) ? temp : null, false, native.tempSource || '');
+        return;
+      }
 
-      // Browser: no temperature sensor exists, so show it honestly.
+      setRow('cpuv', 'cpub', `${cores ? cores + 'C · ≈' : '≈'}${jsCpuPct}%`, jsCpuPct);
+      setRow('gpuv', 'gpub', `≈${jsGpuPct}%`, jsGpuPct);
       paintTemp(null, true);
     };
     tickSys();
@@ -557,8 +557,6 @@ export const HUD = {
       if (rafOn) requestAnimationFrame(sampleFrame);
       tickSys();
     });
-
-    paintTemp(null, true);
   },
 
   log(text, level = '') {

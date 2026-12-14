@@ -843,12 +843,16 @@
 .auth-screen {
   position: fixed;
   inset: 0;
+  width: 100%;
+  max-width: 100vw;
   height: var(--app-h);
   display: flex;
   align-items: flex-start;
   justify-content: center;
   padding: calc(var(--sat) + 18px) 18px calc(var(--sab) + 18px);
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior-x: none;
   -webkit-overflow-scrolling: touch;
 }
 .auth-screen::before {
@@ -1008,7 +1012,6 @@ html.kb-open .auth-aurora, html.kb-open .rain-bg { display: none !important; }
   font: inherit;
   font-size: 15px;
   outline: none;
-  transition: border-color .18s ease, box-shadow .18s ease, background .18s ease;
 }
 .auth-in::placeholder { color: #33647c; }
 .auth-in:focus {

@@ -1,12 +1,12 @@
 /**
- * JARVIS Private GitHub Tool Server Client & Google Drive Delivery UI.
- * Keeps tool packages empty by default until the owner publishes tools to
- * the private repo (mdshagor36779-star/jarvis-tools-server). Downloads
- * heavy tool files & weights straight into Google Drive (JARVIS STORAGE/Tools)
- * instead of phone storage.
+ * JARVIS Private GitHub Tool Server Client & 3-Slot Tool Manager UI.
+ * Slots:
+ *   1. TOOLS      - Latest online tools published to private GitHub repo
+ *   2. DOWNLOADED - Tools saved onto Google Drive (JARVIS STORAGE/Tools/<id>/)
+ *   3. SKILLS     - AI skills provided by the downloaded tools
  */
-import { Store } from './store.js?v=2026-12-14-12';
-import { Drive } from './drive.js?v=2026-12-14-12';
+import { Store } from './store.js?v=2026-12-14-13';
+import { Drive } from './drive.js?v=2026-12-14-13';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v1';
@@ -31,6 +31,7 @@ function readJson(k, fallback) {
 }
 
 const state = {
+  slot: 'tools', // 'tools' | 'downloaded' | 'skills'
   loading: false,
   error: '',
   statusNote: '',
@@ -54,9 +55,9 @@ function saveInstalled() {
 
 async function fetchRepoFile(path, asBytes = false) {
   const { repo, token } = cfg();
-  if (!token) throw new Error('Private GitHub token needed for private repo access.');
+  if (!token) throw new Error('Add your Private Server Token in Server Access first.');
   const cleanPath = String(path || '').replace(/^\/+/, '');
-  const url = `https://api.github.com/repos/${repo}/contents/${cleanPath}`;
+  const url = `https://api.github.com/repos/${repo}/contents/${cleanPath}?t=${Date.now()}`;
   const res = await fetch(url, {
     headers: {
       Authorization: `Bearer ${token}`,
@@ -65,11 +66,28 @@ async function fetchRepoFile(path, asBytes = false) {
     },
   });
   if (res.status === 401 || res.status === 403 || res.status === 404) {
-    throw new Error(`Private server access failed (HTTP ${res.status}). Check your GitHub Token.`);
+    throw new Error(`Private repo access error (HTTP ${res.status}). Verify your Token.`);
   }
   if (!res.ok) throw new Error(`Server error (HTTP ${res.status})`);
   if (asBytes) return new Uint8Array(await res.arrayBuffer());
   return res.text();
+}
+
+function extractSkills(installedMap) {
+  const out = [];
+  Object.values(installedMap || {}).forEach(tool => {
+    const list = Array.isArray(tool.skills) ? tool.skills
+      : (tool.aiDeclaration ? [{ name: tool.aiDeclaration.name || tool.id, description: tool.aiDeclaration.description || tool.description || '' }] : []);
+    list.forEach(sk => {
+      out.push({
+        toolId: tool.id,
+        toolName: tool.name || tool.id,
+        name: sk.name || tool.id,
+        description: sk.description || tool.description || 'Downloaded AI capability',
+      });
+    });
+  });
+  return out;
 }
 
 export const ToolServer = {
@@ -77,24 +95,26 @@ export const ToolServer = {
     return `https://github.com/${cfg().repo}`;
   },
 
+  getInstalledSkills() {
+    return extractSkills(state.installed);
+  },
+
   async syncRegistry() {
     const { token } = cfg();
     if (!token) {
       state.error = '';
-      state.statusNote = 'Add your private GitHub Token once to link your private server.';
-      state.showConfig = true;
+      state.statusNote = '';
       return state.registry;
     }
     state.loading = true;
     state.error = '';
-    state.statusNote = 'Connecting to private GitHub server…';
     try {
       const txt = await fetchRepoFile('registry.json', false);
       const data = JSON.parse(txt);
       state.registry = data;
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
       const count = Array.isArray(data.tools) ? data.tools.length : 0;
-      state.statusNote = count ? `Synced · ${count} tool(s) available` : 'Online · Private server connected (0 tools yet)';
+      state.statusNote = count ? `Synced · ${count} tool(s)` : 'Server connected · 0 tools published yet';
       return data;
     } catch (e) {
       state.error = e?.message || 'Could not reach private tool server.';
@@ -108,8 +128,8 @@ export const ToolServer = {
   async downloadToDrive(toolId) {
     const tools = Array.isArray(state.registry?.tools) ? state.registry.tools : [];
     const tool = tools.find(t => t.id === toolId);
-    if (!tool) throw new Error('Tool not found in server registry.');
-    if (!Drive.connected()) throw new Error('Connect Google Drive in STORAGE first so tool files stay off your phone.');
+    if (!tool) throw new Error('Tool not found in server.');
+    if (!Drive.connected()) throw new Error('Link Google Drive in STORAGE first so files save on Drive.');
 
     state.downloadingId = toolId;
     try {
@@ -137,17 +157,30 @@ export const ToolServer = {
       }
       state.installed[tool.id] = {
         id: tool.id,
-        name: tool.name,
+        name: tool.name || tool.id,
+        description: tool.description || '',
+        logo: tool.logo || '',
         version: tool.version || '1.0.0',
+        sizeBytes: tool.sizeBytes || 0,
+        skills: Array.isArray(tool.skills) ? tool.skills
+          : (tool.aiDeclaration ? [{ name: tool.aiDeclaration.name || tool.id, description: tool.aiDeclaration.description || tool.description || '' }] : []),
+        aiDeclaration: tool.aiDeclaration || null,
         storage: 'google_drive',
         files: savedNames,
         installedAt: Date.now(),
       };
       saveInstalled();
-      state.statusNote = `${tool.name} saved to Google Drive (0 MB used on phone).`;
+      state.statusNote = `${tool.name || tool.id} saved to Google Drive.`;
       return state.installed[tool.id];
     } finally {
       state.downloadingId = '';
+    }
+  },
+
+  removeInstalled(toolId) {
+    if (state.installed[toolId]) {
+      delete state.installed[toolId];
+      saveInstalled();
     }
   },
 
@@ -156,110 +189,130 @@ export const ToolServer = {
     const online = !!token && !state.error && !!state.registry;
     const driveReady = Drive.connected();
     const tools = Array.isArray(state.registry?.tools) ? state.registry.tools : [];
-    const clsBadge = online ? 'ok' : (token ? 'warn' : '');
-    const badgeTxt = state.loading ? 'SYNCING…' : (online ? 'PRIVATE · ONLINE' : (token ? 'CHECK ACCESS' : 'PRIVATE · LOCKED'));
+    const downloadedList = Object.values(state.installed || {});
+    const skillsList = extractSkills(state.installed);
 
-    const cardsHtml = tools.length
-      ? `<div class="ts-list">${tools.map(t => {
-          const inst = state.installed[t.id];
-          const busy = state.downloadingId === t.id;
-          const logoHtml = t.logo && /^https?:|^data:/i.test(t.logo)
-            ? `<img src="${esc(t.logo)}" alt="" class="ts-logo-img">`
-            : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`;
-          return `
-            <div class="ts-card">
-              <div class="ts-logo">${logoHtml}</div>
-              <div class="ts-meta">
-                <b>${esc(t.name || t.id)}</b>
-                <small>${esc(t.description || 'Ready for JARVIS AI')} · ${fmtSize(t.sizeBytes)}</small>
-              </div>
-              <button type="button" class="tool-btn ${inst ? '' : 'primary'}" data-ts-dl="${esc(t.id)}" ${busy ? 'disabled' : ''}>
-                ${busy ? 'SAVING…' : (inst ? 'ON DRIVE ✓' : 'DOWNLOAD')}
-              </button>
-            </div>`;
-        }).join('')}</div>`
-      : `
-        <div class="ts-empty">
-          <div class="ts-empty-ico">
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>
+    const renderToolCard = (t, isDownloadedTab = false) => {
+      const inst = state.installed[t.id];
+      const busy = state.downloadingId === t.id;
+      const logoHtml = t.logo && /^https?:|^data:/i.test(t.logo)
+        ? `<img src="${esc(t.logo)}" alt="" class="ts-logo-img">`
+        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`;
+      return `
+        <div class="ts-card">
+          <div class="ts-logo">${logoHtml}</div>
+          <div class="ts-meta">
+            <b>${esc(t.name || t.id)}</b>
+            <small>${esc(t.description || 'Google Drive cloud tool')} · ${fmtSize(t.sizeBytes)}</small>
           </div>
-          <h3>PRIVATE SERVER READY · 0 TOOLS</h3>
-          <p>Your private tool repository is empty as requested. Whenever you publish tools &amp; weights to <b>${esc(repo)}</b>, they appear here with app icons and download directly into your <b>Google Drive</b> without filling phone storage.</p>
-          <div class="ts-preview-ghost" aria-hidden="true">
-            <div class="ts-logo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 12h6M12 9v6"/></svg></div>
-            <div class="ts-meta"><b>Future Tool Slot</b><small>Downloads directly to JARVIS STORAGE / Tools</small></div>
-            <span class="ts-ghost-pill">DRIVE</span>
-          </div>
+          ${isDownloadedTab
+            ? `<button type="button" class="tool-btn" data-ts-rm="${esc(t.id)}">REMOVE</button>`
+            : `<button type="button" class="tool-btn ${inst ? '' : 'primary'}" data-ts-dl="${esc(t.id)}" ${busy ? 'disabled' : ''}>${busy ? 'SAVING…' : (inst ? 'ON DRIVE ✓' : 'DOWNLOAD')}</button>`}
         </div>`;
+    };
+
+    let bodyHtml = '';
+    if (state.slot === 'downloaded') {
+      bodyHtml = downloadedList.length
+        ? `<div class="ts-list">${downloadedList.map(t => renderToolCard(t, true)).join('')}</div>`
+        : `<div class="ts-empty">
+            <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
+            <h3>NO DOWNLOADED TOOLS</h3>
+            <p>Tools downloaded from the <b>TOOLS</b> tab are stored directly inside your Google Drive (<code>JARVIS STORAGE/Tools</code>) and listed here.</p>
+          </div>`;
+    } else if (state.slot === 'skills') {
+      bodyHtml = skillsList.length
+        ? `<div class="ts-list">${skillsList.map(sk => `
+            <div class="ts-card">
+              <div class="ts-logo skill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
+              <div class="ts-meta">
+                <b>${esc(sk.name)}</b>
+                <small>From ${esc(sk.toolName)} · ${esc(sk.description)}</small>
+              </div>
+              <span class="ts-badge ok">ACTIVE</span>
+            </div>`).join('')}</div>`
+        : `<div class="ts-empty">
+            <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
+            <h3>NO SKILLS UNLOCKED YET</h3>
+            <p>Every capability inside your downloaded tools appears here automatically so JARVIS AI can execute them seamlessly.</p>
+          </div>`;
+    } else {
+      bodyHtml = tools.length
+        ? `<div class="ts-list">${tools.map(t => renderToolCard(t, false)).join('')}</div>`
+        : `<div class="ts-empty">
+            <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg></div>
+            <h3>${online ? 'ONLINE · 0 TOOLS YET' : 'LATEST TOOLS'}</h3>
+            <p>${online
+              ? 'Server connected. Any new tool you publish will automatically appear here without updating the app.'
+              : 'Connect your Private Tool Server Token in Server Access once to stream new tools dynamically to Google Drive.'}</p>
+          </div>`;
+    }
 
     return `
       <div class="ts-wrap">
-        <div class="ts-hero">
-          <div class="ts-hero-top">
-            <div class="ts-hero-ico">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-            </div>
-            <div class="ts-hero-meta">
-              <b>JARVIS TOOL SERVER</b>
-              <small>${esc(repo)}</small>
-            </div>
-            <span class="ts-badge ${clsBadge}">${badgeTxt}</span>
-          </div>
-          <div class="ts-stats">
-            <div class="ts-stat"><span>ACCESS</span><b>Owner &amp; AI Only</b></div>
-            <div class="ts-stat"><span>STORAGE</span><b>${driveReady ? 'Google Drive ✓' : 'Google Drive (Link Pending)'}</b></div>
-            <div class="ts-stat"><span>TOOLS</span><b>${tools.length} Ready</b></div>
-          </div>
-          <div class="tool-actions" style="margin:12px 0 0">
-            <button type="button" class="tool-btn primary" data-ts="sync">${state.loading ? 'SYNCING…' : 'SYNC SERVER'}</button>
-            <button type="button" class="tool-btn" data-ts="config">${state.showConfig ? 'HIDE ACCESS' : 'SERVER ACCESS'}</button>
-            <button type="button" class="tool-btn" data-ts="open-repo">OPEN REPO</button>
-          </div>
+        <div class="ts-slots" role="tablist" aria-label="Tool views">
+          <button type="button" class="ts-slot ${state.slot === 'tools' ? 'active' : ''}" data-ts-slot="tools">
+            <span class="ts-slot-lbl">TOOLS</span>
+            <small>${tools.length}</small>
+          </button>
+          <button type="button" class="ts-slot ${state.slot === 'downloaded' ? 'active' : ''}" data-ts-slot="downloaded">
+            <span class="ts-slot-lbl">DOWNLOADED</span>
+            <small>${downloadedList.length}</small>
+          </button>
+          <button type="button" class="ts-slot ${state.slot === 'skills' ? 'active' : ''}" data-ts-slot="skills">
+            <span class="ts-slot-lbl">SKILLS</span>
+            <small>${skillsList.length}</small>
+          </button>
+        </div>
+
+        <div class="ts-bar">
+          <span class="ts-dot ${online ? 'on' : ''}"></span>
+          <span class="ts-bar-txt">${state.loading ? 'Syncing…' : (online ? 'Private Server Online' : 'Server Access Needed')} · Drive ${driveReady ? '✓' : 'Off'}</span>
+          <button type="button" class="tool-btn" data-ts="config">${state.showConfig ? 'CLOSE' : 'ACCESS'}</button>
         </div>
 
         ${state.showConfig ? `
           <div class="ts-cfg">
-            <label class="ts-lbl" for="tsRepoIn">Private GitHub Repository</label>
+            <label class="ts-lbl" for="tsRepoIn">Private Server Repository</label>
             <input id="tsRepoIn" type="text" value="${esc(repo)}" placeholder="owner/jarvis-tools-server" autocapitalize="none" spellcheck="false">
-            <label class="ts-lbl" for="tsTokenIn" style="margin-top:10px">Private GitHub Token (Owner &amp; AI Access)</label>
+            <label class="ts-lbl" for="tsTokenIn" style="margin-top:10px">Owner / AI GitHub Token</label>
             <input id="tsTokenIn" type="password" value="${esc(token)}" placeholder="ghp_... or github_pat_..." autocomplete="off" autocapitalize="none" spellcheck="false">
             <div class="tool-actions" style="margin:10px 0 0">
               <button type="button" class="tool-btn primary" data-ts="save-cfg">SAVE &amp; CONNECT</button>
             </div>
-            <div class="tool-note">Stored privately in your Firebase account settings—never published in the app repo.</div>
           </div>` : ''}
 
         ${state.error ? `<div class="ts-banner bad">${esc(state.error)}</div>` : (state.statusNote ? `<div class="ts-banner ok">${esc(state.statusNote)}</div>` : '')}
 
-        ${cardsHtml}
+        ${bodyHtml}
       </div>`;
   },
 
   bind(rootEl, rerender, toast) {
-    if (!rootEl) return;
-    rootEl.onclick = async (e) => {
-      const btn = e.target.closest('[data-ts], [data-ts-dl]');
+    const wrap = rootEl?.querySelector('.ts-wrap');
+    if (!wrap) return;
+    wrap.addEventListener('click', async (e) => {
+      const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-dl], [data-ts-rm]');
       if (!btn) return;
+      if (btn.dataset.tsSlot) {
+        state.slot = btn.dataset.tsSlot;
+        rerender();
+        return;
+      }
       const act = btn.dataset.ts;
       const dlId = btn.dataset.tsDl;
+      const rmId = btn.dataset.tsRm;
       if (act === 'config') {
         state.showConfig = !state.showConfig;
         rerender();
       } else if (act === 'save-cfg') {
-        const repoVal = rootEl.querySelector('#tsRepoIn')?.value?.trim() || DEFAULT_REPO;
-        const tokVal = rootEl.querySelector('#tsTokenIn')?.value?.trim() || '';
+        const repoVal = wrap.querySelector('#tsRepoIn')?.value?.trim() || DEFAULT_REPO;
+        const tokVal = wrap.querySelector('#tsTokenIn')?.value?.trim() || '';
         Store.saveSettings({ ghToolRepo: repoVal, ghToolToken: tokVal });
         await this.syncRegistry();
         if (!state.error) state.showConfig = false;
         rerender();
         if (toast) toast(state.error || 'Private tool server connected.');
-      } else if (act === 'sync') {
-        await this.syncRegistry();
-        rerender();
-      } else if (act === 'open-repo') {
-        const u = this.repoUrl();
-        if (window.JarvisNative?.openExternal) window.JarvisNative.openExternal(u);
-        else window.open(u, '_blank', 'noopener');
       } else if (dlId) {
         try {
           rerender();
@@ -270,7 +323,11 @@ export const ToolServer = {
           if (toast) toast(err?.message || 'Download failed', 5000);
           rerender();
         }
+      } else if (rmId) {
+        this.removeInstalled(rmId);
+        rerender();
+        if (toast) toast('Removed from installed tool index.');
       }
-    };
+    });
   }
 };

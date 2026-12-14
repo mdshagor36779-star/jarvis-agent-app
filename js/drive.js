@@ -7,7 +7,9 @@
  * Documents, Media, Downloads, Backups), and organizes existing Drive files.
  */
 const CLIENT_KEY = 'jarvis_gdrive_client_id';
-const REDIRECT_MODE_KEY = 'jarvis_gdrive_redirect_mode'; // 'web_relay' | 'custom_scheme'
+const SECRET_KEY = 'jarvis_gdrive_client_secret';
+const LOOPBACK_URI_KEY = 'jarvis_gdrive_loopback_uri';
+const REDIRECT_MODE_KEY = 'jarvis_gdrive_redirect_mode'; // 'loopback' | 'web_relay' | 'custom_scheme'
 const TOKEN_KEY = 'jarvis_gdrive_token';
 const STATE_KEY = 'jarvis_gdrive_oauth_state';
 const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
@@ -78,7 +80,10 @@ function redirectUri() {
   if (!isApkRuntime()) {
     return location.origin + location.pathname;
   }
-  const mode = localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay';
+  const mode = localStorage.getItem(REDIRECT_MODE_KEY) || 'loopback';
+  if (mode === 'loopback') {
+    return localStorage.getItem(LOOPBACK_URI_KEY) || APK_SCHEME_URI;
+  }
   return mode === 'custom_scheme' ? APK_SCHEME_URI : WEB_RELAY_URI;
 }
 
@@ -144,15 +149,18 @@ const _oauthReturned = parseOAuthParams(location.hash, location.search);
 
 async function exchangeAuthCode(code) {
   const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';
+  const clientSecret = localStorage.getItem(SECRET_KEY) || '';
   const verifier = localStorage.getItem(VERIFIER_KEY) || '';
   if (!clientId || !verifier) throw new Error('Missing PKCE verifier or client ID.');
-  const body = new URLSearchParams({
+  const paramsObj = {
     client_id: clientId,
     code,
     code_verifier: verifier,
     grant_type: 'authorization_code',
     redirect_uri: redirectUri(),
-  });
+  };
+  if (clientSecret) paramsObj.client_secret = clientSecret;
+  const body = new URLSearchParams(paramsObj);
   const res = await fetch(TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -165,19 +173,23 @@ async function exchangeAuthCode(code) {
   saveToken(data.access_token, data.expires_in, data.refresh_token);
   localStorage.removeItem(VERIFIER_KEY);
   localStorage.removeItem(STATE_KEY);
+  localStorage.removeItem(LOOPBACK_URI_KEY);
   return true;
 }
 
 async function refreshAccessTokenIfPossible() {
   const t = currentTokenObj();
   const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';
+  const clientSecret = localStorage.getItem(SECRET_KEY) || '';
   if (!t?.refresh_token || !clientId) return false;
   try {
-    const body = new URLSearchParams({
+    const paramsObj = {
       client_id: clientId,
       refresh_token: t.refresh_token,
       grant_type: 'refresh_token',
-    });
+    };
+    if (clientSecret) paramsObj.client_secret = clientSecret;
+    const body = new URLSearchParams(paramsObj);
     const res = await fetch(TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
@@ -344,8 +356,12 @@ function classifyFileFolder(fileName, mimeType = '') {
 export const Drive = {
   configured() { return !!(localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID); },
   clientId() { return localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || ''; },
-  redirectMode() { return localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay'; },
-  setRedirectMode(m) { localStorage.setItem(REDIRECT_MODE_KEY, m === 'custom_scheme' ? 'custom_scheme' : 'web_relay'); },
+  clientSecret() { return localStorage.getItem(SECRET_KEY) || ''; },
+  redirectMode() { return localStorage.getItem(REDIRECT_MODE_KEY) || 'loopback'; },
+  setRedirectMode(m) {
+    const valid = ['loopback', 'custom_scheme', 'web_relay'].includes(m) ? m : 'loopback';
+    localStorage.setItem(REDIRECT_MODE_KEY, valid);
+  },
   consumedReturn() { return _oauthReturned; },
   redirectUri,
   isApkRuntime,
@@ -355,10 +371,11 @@ export const Drive = {
     return () => oauthListeners.delete(fn);
   },
 
-  setClientId(id) {
+  setClientId(id, secret = undefined) {
     const clean = String(id || '').trim();
     if (!clean) {
       localStorage.removeItem(CLIENT_KEY);
+      localStorage.removeItem(SECRET_KEY);
       localStorage.removeItem(TOKEN_KEY);
       folderCache = null; dirCache.clear();
       return { ok: true, cleared: true };
@@ -367,9 +384,61 @@ export const Drive = {
       return { ok: false, error: 'Invalid OAuth Client ID (must end with .apps.googleusercontent.com).' };
     }
     localStorage.setItem(CLIENT_KEY, clean);
+    if (secret !== undefined) {
+      const sClean = String(secret || '').trim();
+      if (sClean) localStorage.setItem(SECRET_KEY, sClean);
+      else localStorage.removeItem(SECRET_KEY);
+    }
     localStorage.removeItem(TOKEN_KEY);
     folderCache = null; dirCache.clear();
     return { ok: true };
+  },
+
+  importClientJson(rawText) {
+    try {
+      const doc = typeof rawText === 'string' ? JSON.parse(rawText) : rawText;
+      const cfg = doc?.installed || doc?.web;
+      if (!cfg?.client_id || !/\.apps\.googleusercontent\.com$/i.test(cfg.client_id)) {
+        return { ok: false, error: 'Invalid Google OAuth JSON (missing client_id).' };
+      }
+      this.setClientId(cfg.client_id, cfg.client_secret || '');
+      if (doc?.installed) {
+        this.setRedirectMode('loopback');
+      } else if (doc?.web) {
+        this.setRedirectMode('web_relay');
+      }
+      return {
+        ok: true,
+        clientId: cfg.client_id,
+        projectId: cfg.project_id || '',
+        kind: doc?.installed ? 'desktop' : 'web',
+      };
+    } catch {
+      return { ok: false, error: 'Could not read client_secret JSON file.' };
+    }
+  },
+
+  scanDownloadClientJson() {
+    try {
+      const nat = window.JarvisNative;
+      if (!nat || typeof nat.listDir !== 'function' || typeof nat.readTextFile !== 'function') return null;
+      const st = JSON.parse(nat.storageState());
+      if (!st?.allFiles) return null;
+      const dlPath = (st.root || '/storage/emulated/0') + '/Download';
+      const dir = JSON.parse(nat.listDir(dlPath));
+      if (!dir?.ok || !Array.isArray(dir.entries)) return null;
+      const candidates = dir.entries
+        .filter(e => !e.dir && /^client_secret.*\.json$/i.test(e.name))
+        .sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+      for (const f of candidates) {
+        const res = JSON.parse(nat.readTextFile(f.path));
+        if (res?.ok && res.text) {
+          const imp = this.importClientJson(res.text);
+          if (imp.ok) return { ...imp, fileName: f.name };
+        }
+      }
+    } catch { /* ignore */ }
+    return null;
   },
 
   connected() { return !!(currentToken() || currentTokenObj()?.refresh_token); },
@@ -382,7 +451,7 @@ export const Drive = {
   /** Opens real Google Sign-In in the system browser (APK) or current tab (Web). */
   async connect() {
     const clientId = this.clientId();
-    if (!clientId) throw new Error('No Google OAuth Client ID configured yet.');
+    if (!clientId) throw new Error('Import client_secret.json or enter your Google Client ID first.');
     if (currentToken()) return true;
 
     const apk = isApkRuntime();
@@ -391,7 +460,19 @@ export const Drive = {
     sessionStorage.setItem(STATE_KEY, state);
     localStorage.setItem(RETURN_KEY, String(Date.now()));
 
-    const mode = this.redirectMode();
+    let mode = this.redirectMode();
+    if (apk && mode === 'loopback' && window.JarvisNative?.startLoopbackOAuth) {
+      const lb = JSON.parse(window.JarvisNative.startLoopbackOAuth());
+      if (lb?.ok && lb.redirectUri) {
+        localStorage.setItem(LOOPBACK_URI_KEY, lb.redirectUri);
+      } else {
+        mode = 'custom_scheme';
+        this.setRedirectMode('custom_scheme');
+      }
+    } else if (apk && mode === 'loopback') {
+      mode = 'custom_scheme';
+    }
+
     const params = {
       client_id: clientId,
       redirect_uri: redirectUri(),
@@ -401,7 +482,7 @@ export const Drive = {
       state,
     };
 
-    if (apk && mode === 'custom_scheme') {
+    if (apk && (mode === 'loopback' || mode === 'custom_scheme')) {
       // Authorization Code + PKCE for Desktop/Installed OAuth clients
       const pkce = await createPkcePair();
       localStorage.setItem(VERIFIER_KEY, pkce.verifier);
@@ -410,7 +491,7 @@ export const Drive = {
       params.code_challenge_method = 'S256';
       params.access_type = 'offline';
     } else {
-      // Implicit token (works with Web Application Client ID + HTTPS relay)
+      // Implicit token fallback
       params.response_type = 'token';
     }
 

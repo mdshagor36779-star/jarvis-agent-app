@@ -10,7 +10,9 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Environment;
+import android.os.Process;
 import android.os.StatFs;
+import android.os.SystemClock;
 import android.provider.Settings;
 import android.util.Base64;
 import android.webkit.JavascriptInterface;
@@ -21,6 +23,12 @@ import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.FileReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.nio.charset.StandardCharsets;
 import java.util.Locale;
 
 /**
@@ -34,6 +42,9 @@ public class JarvisNative {
     private final Activity activity;
     private long lastCpuTotal = -1;
     private long lastCpuIdle = -1;
+    private long lastProcCpuMs = -1;
+    private long lastWallMs = -1;
+    private ServerSocket oauthServer = null;
 
     public JarvisNative(Context context) {
         this.activity = (context instanceof Activity) ? (Activity) context : null;
@@ -292,28 +303,91 @@ public class JarvisNative {
         return Math.max(0, Math.min(100, v));
     }
 
-    /** Real CPU load from the kernel's /proc/stat counters. */
+    /** Start a temporary localhost OAuth callback server for Google Desktop clients. */
+    @JavascriptInterface
+    public String startLoopbackOAuth() {
+        try {
+            if (oauthServer != null && !oauthServer.isClosed()) {
+                try { oauthServer.close(); } catch (Exception ignored) { }
+            }
+            ServerSocket srv = new ServerSocket(0, 4, InetAddress.getByName("127.0.0.1"));
+            srv.setSoTimeout(180000);
+            oauthServer = srv;
+            int port = srv.getLocalPort();
+            Thread t = new Thread(() -> {
+                try (ServerSocket server = srv; Socket sock = server.accept()) {
+                    BufferedReader br = new BufferedReader(new InputStreamReader(sock.getInputStream(), StandardCharsets.UTF_8));
+                    String firstLine = br.readLine();
+                    String pathAndQuery = "/";
+                    if (firstLine != null) {
+                        String[] parts = firstLine.split("\\s+");
+                        if (parts.length >= 2) pathAndQuery = parts[1];
+                    }
+                    int qIdx = pathAndQuery.indexOf('?');
+                    String query = qIdx >= 0 ? pathAndQuery.substring(qIdx) : "";
+                    String appLink = "com.jarvis.agent://oauth2redirect" + query;
+                    String safeHref = appLink.replace("\"", "&quot;");
+                    String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
+                        + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+                        + "<title>JARVIS Drive Connected</title>"
+                        + "<meta http-equiv=\"refresh\" content=\"0;url=" + safeHref + "\">"
+                        + "</head><body style=\"margin:0;min-height:100vh;background:#02060d;color:#d6f6ff;"
+                        + "display:flex;flex-direction:column;align-items:center;justify-content:center;"
+                        + "font-family:sans-serif;text-align:center;padding:24px;gap:14px\">"
+                        + "<h2 style=\"margin:0;color:#19c8ff\">Google Drive Verified</h2>"
+                        + "<p style=\"margin:0;color:#8fe6ff\">Returning to JARVIS AI…</p>"
+                        + "<a href=\"" + safeHref + "\" style=\"padding:14px 24px;border-radius:12px;"
+                        + "background:#19c8ff;color:#02060d;font-weight:700;text-decoration:none\">"
+                        + "RETURN TO JARVIS AI</a></body></html>";
+                    byte[] body = html.getBytes(StandardCharsets.UTF_8);
+                    String hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                        + "Content-Length: " + body.length + "\r\nConnection: close\r\n\r\n";
+                    OutputStream os = sock.getOutputStream();
+                    os.write(hdr.getBytes(StandardCharsets.US_ASCII));
+                    os.write(body);
+                    os.flush();
+                } catch (Exception ignored) { }
+            }, "jarvis-oauth-loopback");
+            t.setDaemon(true);
+            t.start();
+            return "{\"ok\":true,\"redirectUri\":\"http://127.0.0.1:" + port + "\"}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
+        }
+    }
+
+    /** Real CPU load from /proc/stat with Process CPU fallback on Android 8+. */
     private double cpuLoad() {
         try (BufferedReader r = new BufferedReader(new FileReader("/proc/stat"))) {
             String line = r.readLine();
-            if (line == null) return Double.NaN;
-            String[] p = line.trim().split("\\s+");
-            long idle = Long.parseLong(p[4]) + Long.parseLong(p[5]);
-            long total = 0;
-            for (int i = 1; i < p.length; i++) total += Long.parseLong(p[i]);
-
-            double pct = Double.NaN;
-            if (lastCpuTotal >= 0 && total > lastCpuTotal) {
-                long dTotal = total - lastCpuTotal;
-                long dIdle = idle - lastCpuIdle;
-                pct = clamp((1.0 - (double) dIdle / dTotal) * 100.0);
+            if (line != null) {
+                String[] p = line.trim().split("\\s+");
+                long idle = Long.parseLong(p[4]) + Long.parseLong(p[5]);
+                long total = 0;
+                for (int i = 1; i < p.length; i++) total += Long.parseLong(p[i]);
+                double pct = Double.NaN;
+                if (lastCpuTotal >= 0 && total > lastCpuTotal) {
+                    long dTotal = total - lastCpuTotal;
+                    long dIdle = idle - lastCpuIdle;
+                    pct = clamp((1.0 - (double) dIdle / dTotal) * 100.0);
+                }
+                lastCpuTotal = total;
+                lastCpuIdle = idle;
+                if (!Double.isNaN(pct)) return pct;
             }
-            lastCpuTotal = total;
-            lastCpuIdle = idle;
-            return pct;
-        } catch (Exception e) {
-            return Double.NaN;
+        } catch (Exception ignored) { }
+
+        long nowWall = SystemClock.elapsedRealtime();
+        long nowCpu = Process.getElapsedCpuTime();
+        double pct = Double.NaN;
+        if (lastWallMs > 0 && nowWall > lastWallMs && lastProcCpuMs >= 0 && nowCpu >= lastProcCpuMs) {
+            int cores = Math.max(1, Runtime.getRuntime().availableProcessors());
+            double capMs = (double) (nowWall - lastWallMs) * cores;
+            pct = clamp(((nowCpu - lastProcCpuMs) / capMs) * 100.0);
         }
+        lastWallMs = nowWall;
+        lastProcCpuMs = nowCpu;
+        return pct;
     }
 
     /** GPU busy percentage on drivers that expose it (Adreno/Mali/others). */
@@ -374,23 +448,13 @@ public class JarvisNative {
                 File f = new File(zone, "temp");
                 if (!f.canRead()) continue;
                 Double c = readTempFile(f.getAbsolutePath());
-                if (c != null && c > best && c < 100) {
+                if (c != null && c > 12 && c < 95 && c > best) {
                     best = c;
                     source = "thermal";
                 }
             }
         }
         if (best > -1000) return new String[]{ String.format(Locale.US, "%.1f", best), source };
-
-        String[] batteryTempFiles = {
-                "/sys/class/power_supply/battery/temp",
-                "/sys/class/power_supply/battery/batt_temp",
-                "/sys/class/power_supply/bms/temp"
-        };
-        for (String path : batteryTempFiles) {
-            Double c = readTempFile(path);
-            if (c != null) return new String[]{ String.format(Locale.US, "%.1f", c), "battery-sysfs" };
-        }
 
         try {
             Intent bat = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
@@ -401,6 +465,16 @@ public class JarvisNative {
                 }
             }
         } catch (Exception ignored) { }
+
+        String[] batteryTempFiles = {
+                "/sys/class/power_supply/battery/temp",
+                "/sys/class/power_supply/battery/batt_temp",
+                "/sys/class/power_supply/bms/temp"
+        };
+        for (String path : batteryTempFiles) {
+            Double c = readTempFile(path);
+            if (c != null) return new String[]{ String.format(Locale.US, "%.1f", c), "battery-sysfs" };
+        }
         return null;
     }
 }

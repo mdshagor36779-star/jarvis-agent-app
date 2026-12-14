@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-14-12` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-14-13` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,19 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-14 — `2026-12-14-13` (Google Drive Loopback & `client_secret*.json`, 3-Slot TOOLS UI, Telemetry Sensor Fix, Storage Redesign & Auth Polish)
+- **What was wrong**:
+  1. `js/hud.js` hid `native.tempC` whenever `native.cpuLoad` was `null` (SELinux blocks `/proc/stat` on Android 8+), and line 561 overwrote initial temperature with `N/A` right after `tickSys()`.
+  2. Google Drive Connect modal printed the `github.io` relay URL, had no `client_secret*.json` loader or Desktop loopback OAuth (`127.0.0.1`), and Storage kept unwanted manual `REFRESH` buttons while mixing `Storage` with folder Up navigation, showing an off-center permission box, and failing to highlight active `Internal` chips.
+  3. `TOOLS` (`#btnTopTools`) lacked the 3-slot (`TOOLS` / `DOWNLOADED` / `SKILLS`) layout and showed an intrusive locked header.
+  4. Login screen shifted horizontally on swipe (`overflow-x` on `.auth-screen`), wiped entered input on tab switches, lacked Confirm Password on Create Account, blocked 2400ms on Firestore check before entering, and stalled keyboard focus by tearing down background DOM synchronously on `focusin`.
+- **Fixes implemented**:
+  - **Telemetry (`android-native/JarvisNative.java`, `js/hud.js`)**: Separated `cpuLoad`, `gpuLoad`, and `tempC` evaluation cleanly, added Android `Process.getElapsedCpuTime()` fallback for CPU and reliable `BatteryManager.EXTRA_TEMPERATURE` fallback for `TEMP`, and removed the stale `paintTemp(null, true)` overwrite.
+  - **Google Drive Cloud Storage (`android-native/JarvisNative.java`, `js/drive.js`, `index.html`, `js/app.js`)**: Added `JarvisNative.startLoopbackOAuth()` (`127.0.0.1` loopback redirecting back to `com.jarvis.agent://oauth2redirect`), `Drive.importClientJson()` + auto-scan of `/sdcard/Download/client_secret*.json`, file-picker import inside `#driveConnect`, and removed all `github.io` links from Drive Connect UI.
+  - **Storage UI & Navigation (`css/hud.css`, `js/app.js`)**: Removed all `REFRESH` buttons, added touch **Pull-to-Refresh** on `#toolBody`, centered the Mobile Permission box with zero header clutter, separated folder `‹ Back` (up one level) from top-right `Storage` root switcher, and fixed active `Internal`/`Download` chip states.
+  - **3-Slot TOOLS UI (`js/tool-server.js`, `css/hud.css`, `js/app.js`)**: Redesigned `#btnTopTools` around **TOOLS** (latest online), **DOWNLOADED** (saved on Google Drive), and **SKILLS** (extracted AI skills) tabs with scoped event binding.
+  - **Auth & Performance (`index.html`, `css/agent.css`, `js/app.js`, `js/hud.js`)**: Added Confirm Password (`#authPass2`) in Create Account mode, removed OTP clutter from Login, kept per-tab input drafts (`authDraftId`), locked horizontal swipe drift on `.auth-screen`, cut login blocking delay (`knownAccount` fast path + `700ms` cap), and debounced `kb-open` (`180ms`) for crisp keyboard opening.
 
 ### 2026-12-14 — `2026-12-14-12` (Private GitHub Tool Server & In-App TOOLS Panel UI)
 - Created private repository `https://github.com/mdshagor36779-star/jarvis-tools-server` (`isPrivate: true`, empty `tools: []` in `registry.json`, `schemas/tool-manifest.schema.json`, standalone `index.html` UI, `tools/.gitkeep`).
