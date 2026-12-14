@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-7';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-8';
 
 let app = null;
 let auth = null;
@@ -42,6 +42,22 @@ export const Auth = {
   },
 
   isConfigured() { return hasFirebaseConfig(); },
+
+  normalizedId(method, identifier) {
+    if (method === 'phone') return normPhone(identifier);
+    return String(identifier || '').trim().toLowerCase();
+  },
+
+  async checkEmailMethods(method, identifier) {
+    if (!auth || !fb?.authMod?.fetchSignInMethodsForEmail) return null;
+    try {
+      const email = method === 'phone' ? phoneToEmail(identifier) : String(identifier || '').trim().toLowerCase();
+      if (!email) return null;
+      return await fb.authMod.fetchSignInMethodsForEmail(auth, email);
+    } catch {
+      return null;
+    }
+  },
 
   onChange(cb) {
     if (!auth || !fb) return () => {};

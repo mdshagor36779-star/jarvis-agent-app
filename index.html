@@ -5,13 +5,22 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#02060d">
   <title>JARVIS · AI Agent</title>
-  <style>html,body{background:#02060d;color:#8fe6ff;margin:0;padding:0;min-height:100vh}</style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-7">
+  <style>
+    html,body{background:#031321;color:#8fe6ff;margin:0;padding:0;min-height:100vh;font-family:monospace}
+    #authHost[hidden],#lockHost[hidden]{display:none!important}
+    #introHost{position:fixed;inset:0;z-index:1000;background:radial-gradient(circle at 50% 42%,#063049 0,#031321 38%,#02060d 75%)}
+    #boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:4vh 6vw;background:radial-gradient(circle at 50% 42%,#063049 0,#031321 38%,#02060d 75%)}
+    #boot .mid{display:flex;flex-direction:column;align-items:center}
+    #boot .rx{width:170px;height:170px}
+    #boot h1{margin:12px 0 4px;letter-spacing:.35em;color:#d6f6ff}
+    html.intro main.app{visibility:hidden}
+  </style>
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-8">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-7">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-7">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-7">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-8">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-8">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-8">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -462,7 +471,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-7';
+      var BUILD = '2026-12-14-8';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -485,6 +494,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = window.JARVIS_DRIVE_CLIENT_ID || "";</script>
-  <script type="module" src="./js/app.js?v=2026-12-14-7"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-8"></script>
 </body>
 </html>

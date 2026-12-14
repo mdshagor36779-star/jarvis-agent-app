@@ -19,12 +19,12 @@
   overflow: hidden;
   user-select: none;
   -webkit-user-select: none;
-  transition: opacity .75s ease, transform .75s ease;
+  transition: opacity .32s ease, transform .32s ease;
 }
 
 .overlay-screen.out {
   opacity: 0;
-  transform: scale(1.14);
+  transform: scale(1.06);
   pointer-events: none;
 }
 

@@ -832,7 +832,7 @@
   position: fixed;
   inset: 0;
   z-index: 950;
-  background: #02060d;
+  background: radial-gradient(circle at 50% 38%, #063049 0, #031321 42%, #02060d 78%);
   overflow: hidden;
 }
 #authHost[hidden] { display: none !important; }
@@ -847,7 +847,6 @@
   padding: calc(var(--sat) + 18px) 18px calc(var(--sab) + 18px);
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  animation: authFade .45s ease both;
 }
 .auth-screen::before {
   content: "";

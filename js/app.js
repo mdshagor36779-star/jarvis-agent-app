@@ -4,18 +4,18 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-7';
-import { AudioEngine } from './audio.js?v=2026-12-14-7';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-7';
-import { LiveTts } from './live-tts.js?v=2026-12-14-7';
+} from './store.js?v=2026-12-14-8';
+import { AudioEngine } from './audio.js?v=2026-12-14-8';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-8';
+import { LiveTts } from './live-tts.js?v=2026-12-14-8';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-7';
-import { HUD } from './hud.js?v=2026-12-14-7';
-import { Auth } from './auth.js?v=2026-12-14-7';
-import { VoiceID } from './voice-id.js?v=2026-12-14-7';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-7';
-import { Drive } from './drive.js?v=2026-12-14-7';
+} from './gemini-engine.js?v=2026-12-14-8';
+import { HUD } from './hud.js?v=2026-12-14-8';
+import { Auth } from './auth.js?v=2026-12-14-8';
+import { VoiceID } from './voice-id.js?v=2026-12-14-8';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-8';
+import { Drive } from './drive.js?v=2026-12-14-8';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1696,17 +1696,32 @@ function updateAuthUI() {
   setAuthMsg('');
 }
 
-function authErrorText(e) {
+function authErrorText(e, method = authMethod, knownAccount = false) {
+  const isPhone = method === 'phone';
   const raw = String((e && (e.message || e.code)) || e || '');
   const m = raw.match(/\(auth\/([^)]+)\)/);
   const code = (e && e.code) || (m ? 'auth/' + m[1] : '');
   const map = {
-    'auth/invalid-credential': 'Wrong email or password. Please try again.',
-    'auth/invalid-login-credentials': 'Wrong email or password. Please try again.',
-    'auth/wrong-password': 'Wrong password. Please try again.',
-    'auth/user-not-found': 'No account found with this email.',
-    'auth/invalid-email': 'That email address is not valid. Check it and try again.',
-    'auth/email-already-in-use': 'This email already has an account. Log in instead.',
+    'auth/invalid-credential': knownAccount
+      ? 'Wrong password. Please check your password and try again.'
+      : (isPhone
+          ? 'Wrong mobile number or password. Check your number and password and try again.'
+          : 'Wrong Gmail address or password. Check your Gmail and password and try again.'),
+    'auth/invalid-login-credentials': knownAccount
+      ? 'Wrong password. Please check your password and try again.'
+      : (isPhone
+          ? 'Wrong mobile number or password. Check your number and password and try again.'
+          : 'Wrong Gmail address or password. Check your Gmail and password and try again.'),
+    'auth/wrong-password': 'Wrong password. Please check your password and try again.',
+    'auth/user-not-found': isPhone
+      ? 'No account found with this mobile number. Check the number or create an account.'
+      : 'No account found with this Gmail address. Check it or create an account.',
+    'auth/invalid-email': isPhone
+      ? 'Invalid mobile number. Enter a valid 10–15 digit number.'
+      : 'That Gmail address is not valid. Check it and try again.',
+    'auth/email-already-in-use': isPhone
+      ? 'This mobile number already has an account. Log in instead.'
+      : 'This Gmail address already has an account. Log in instead.',
     'auth/weak-password': 'Password is too weak — use at least 6 characters.',
     'auth/network-request-failed': 'Network error. Check your internet connection and try again.',
     'auth/too-many-requests': 'Too many attempts. Wait a minute, then try again.',
@@ -1722,16 +1737,48 @@ function authErrorText(e) {
   return cleaned || 'Could not log in. Please try again.';
 }
 
+async function knownIdKey(method, identifier) {
+  const norm = Auth.normalizedId ? Auth.normalizedId(method, identifier) : String(identifier || '').trim().toLowerCase();
+  const text = `${method}:${norm}`;
+  try {
+    const dig = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text));
+    return Array.from(new Uint8Array(dig)).map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 24);
+  } catch {
+    return text;
+  }
+}
+
+async function isKnownIdentifier(method, identifier) {
+  try {
+    const k = await knownIdKey(method, identifier);
+    const list = JSON.parse(localStorage.getItem('jarvis_known_ids') || '[]');
+    return Array.isArray(list) && list.includes(k);
+  } catch { return false; }
+}
+
+async function rememberIdentifier(method, identifier) {
+  try {
+    const k = await knownIdKey(method, identifier);
+    const list = JSON.parse(localStorage.getItem('jarvis_known_ids') || '[]');
+    const next = [k, ...(Array.isArray(list) ? list.filter(x => x !== k) : [])].slice(0, 20);
+    localStorage.setItem('jarvis_known_ids', JSON.stringify(next));
+  } catch {}
+}
+
 function validateAuthInput(identifier, password) {
   if (!identifier) return authMethod === 'phone' ? 'Enter your mobile number.' : 'Enter your Gmail address.';
   if (authMethod === 'gmail' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(identifier)) {
-    return 'Enter a valid Gmail address (like you@gmail.com).';
+    return 'Wrong Gmail address format (example: you@gmail.com).';
   }
-  if (authMethod === 'phone' && String(identifier).replace(/\D/g, '').length < 10) {
-    return 'Enter a valid mobile number with country/area code.';
+  if (authMethod === 'phone') {
+    if (/[a-zA-Z]/.test(identifier)) return 'Invalid mobile number. Enter digits only.';
+    const digits = String(identifier).replace(/\D/g, '');
+    if (digits.length < 10 || digits.length > 15) {
+      return 'Invalid mobile number. Enter a valid 10–15 digit number.';
+    }
   }
   if (!password) return 'Enter your password.';
-  if ((authMode === 'signup' || authMode === 'login') && password.length < 6) {
+  if (password.length < 6) {
     return 'Password must be at least 6 characters.';
   }
   return '';
@@ -1741,7 +1788,8 @@ function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
 function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); }
 
 function showAuthScreen() {
-  document.documentElement.classList.remove('lock', 'intro');
+  document.documentElement.classList.remove('lock');
+  if (!$('introHost')) document.documentElement.classList.remove('intro');
   const mainApp = document.querySelector('main.app');
   if (mainApp) mainApp.removeAttribute('inert');
   showAuth();
@@ -1749,13 +1797,16 @@ function showAuthScreen() {
 
 function finishBootLoader() {
   const introHost = $('introHost');
-  if (!introHost) return;
+  if (!introHost) {
+    document.documentElement.classList.remove('intro');
+    return;
+  }
   const bootEl = $('boot');
   if (bootEl) bootEl.classList.add('out');
   setTimeout(() => {
-    introHost.remove();
+    try { introHost.remove(); } catch {}
     document.documentElement.classList.remove('intro');
-  }, 380);
+  }, 320);
 }
 
 
@@ -1925,7 +1976,9 @@ async function handleAuthSubmit() {
         try { await Auth.signOut(); } catch {}
         _authHandledUser = false;
         throw Object.assign(
-          new Error('No saved account found for this email. Tap "Create an account" if it is new.'),
+          new Error(authMethod === 'phone'
+            ? 'No saved account found for this mobile number. Tap "Create an account" if it is new.'
+            : 'No saved account found for this Gmail address. Tap "Create an account" if it is new.'),
           { code: 'auth/user-not-found' }
         );
       }
@@ -1935,6 +1988,7 @@ async function handleAuthSubmit() {
     } else {
       signedIn = await Auth.signUp({ method: authMethod, identifier, password });
     }
+    await rememberIdentifier(authMethod, identifier);
     authSubmitInFlight = false;
     bindAuthListener();
     setAuthMsg('Signed in. Loading your workspace…', true);
@@ -1943,7 +1997,8 @@ async function handleAuthSubmit() {
     if (signedIn) handleAuthUser(signedIn);
   } catch (e) {
     authSubmitInFlight = false;
-    setAuthMsg(authErrorText(e));
+    const known = await isKnownIdentifier(authMethod, identifier);
+    setAuthMsg(authErrorText(e, authMethod, known));
     setAuthBusy(false);
   }
 }
@@ -2317,28 +2372,13 @@ function init() {
         <span class="fm-name"><b>${escapeHtml(f.name)}</b><span>${f.dir ? 'Folder' : formatBytes(f.size)}${f.updatedAt ? ' · ' + fmDate(f.updatedAt) : ''}</span></span>
         <span class="fm-arrow">${f.dir ? '›' : '⇩'}</span>
       </div>`).join('') : fmEmpty('This folder is empty. Upload files or tap ORGANIZE DRIVE.');
-    const quota = fm.driveQuota;
-    const used = Number(quota?.usageInDrive || quota?.usage || 0);
-    const limit = Number(quota?.limit || 0);
-    const pct = limit ? Math.min(100, Math.round((used / limit) * 100)) : 0;
-    const acct = fm.driveUser?.emailAddress ? ` (${escapeHtml(fm.driveUser.emailAddress)})` : '';
-    const quickDirs = ['Projects', 'Models', 'App Data', 'Documents', 'Media', 'Downloads', 'Backups'];
-    const chips = fm.driveFolders
-      ? `<div class="fm-chips">${quickDirs.filter(n => fm.driveFolders[n]).map(n =>
-          `<button type="button" class="fm-chip" data-fm-drive-jump="${escapeHtml(fm.driveFolders[n])}" data-fm-drive-jname="${escapeHtml(n)}">${escapeHtml(n)}</button>`
-        ).join('')}</div>`
-      : '';
     return `
-      <div class="fm-usage" style="margin-top:0;margin-bottom:10px">
-        <div class="tool-kv"><b>GOOGLE DRIVE SERVER${acct}</b><span>${limit ? formatBytes(used) + ' / ' + formatBytes(limit) : (fm.driveLoading ? 'Connecting…' : 'Connected')}</span></div>
-        ${limit ? `<div class="fm-bar"><i style="width:${pct}%"></i></div>` : ''}
-      </div>
       <div class="fm-search-row">
         <input id="fmDriveSearch" type="search" placeholder="Search Drive files…" value="${escapeHtml(fm.driveQuery || '')}">
         <button type="button" class="tool-btn" data-fm="drive-search">SEARCH</button>
       </div>
       ${chips}
-      <div class="fm-path"><span data-fm-drive-root="1">JARVIS STORAGE</span>${fm.drivePath.map((p,i)=>`<span> / </span><span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
+      <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / </span><span data-fm-drive-root="1">JARVIS STORAGE</span>${fm.drivePath.map((p,i)=>`<span> / </span><span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
       <div class="fm-list">${rows}</div>
       ${fm.preview ? `
         <div class="tool-row" style="margin-top:12px">
@@ -2361,6 +2401,7 @@ function init() {
     const connected = Drive.connected();
     if (!connected) {
       return `
+        <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / JARVIS Storage</span></div>
         <div class="fm-link-hero">
           <div class="fm-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
           <h3>LOGIN YOUR GOOGLE DRIVE</h3>
@@ -2399,6 +2440,7 @@ function init() {
       fm.mobileGranted = !!stateInfo?.allFiles;
       if (!fm.mobileGranted) {
         return `
+          <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage</span></div>
           <div class="fm-link-hero">
             <div class="fm-link-icon" style="color:#7dffbf;background:rgba(70,200,140,.14)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 17h4"/></svg></div>
             <h3>MOBILE STORAGE ACCESS</h3>
@@ -2412,15 +2454,12 @@ function init() {
       let data = null;
       try { data = JSON.parse(nat.listDir(fm.mobilePath || '')); } catch { data = null; }
       if (!data || !data.ok) {
-        return `<div class="fm-empty">Could not open this folder.<br>${escapeHtml(data?.error || 'Permission denied.')}</div>
+        return `<div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage</span></div>
+          <div class="fm-empty">Could not open this folder.<br>${escapeHtml(data?.error || 'Permission denied.')}</div>
           <div class="tool-actions"><button type="button" class="tool-btn" data-fm="mobile-up">‹ UP</button><button type="button" class="tool-btn" data-fm="mobile-permission">PERMISSIONS</button></div>`;
       }
       const rootDir = stateInfo?.root || '/storage/emulated/0';
       fm.mobilePath = data.path || fm.mobilePath || rootDir;
-      const total = Number(stateInfo?.totalBytes || 0);
-      const free = Number(stateInfo?.freeBytes || 0);
-      const used = total > free ? total - free : 0;
-      const pct = total ? Math.min(100, Math.round((used / total) * 100)) : 0;
       const quickPaths = [
         ['Internal', rootDir],
         ['Download', rootDir + '/Download'],
@@ -2435,12 +2474,8 @@ function init() {
           <span class="fm-arrow">${e.dir ? '›' : '👁'}</span>
         </div>`).join('');
       return `
-        ${total ? `<div class="fm-usage" style="margin-top:0;margin-bottom:8px">
-          <div class="tool-kv"><b>PHONE STORAGE</b><span>${formatBytes(free)} free / ${formatBytes(total)}</span></div>
-          <div class="fm-bar"><i style="width:${pct}%"></i></div>
-        </div>` : ''}
         <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
-        <div class="fm-path"><span data-fm-mobile-up="1">‹ UP</span><span> · </span><span>${escapeHtml(fm.mobilePath || data.path || '/')}</span></div>
+        <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> · </span><span data-fm-mobile-up="1">‹ UP</span><span> · </span><span>${escapeHtml(fm.mobilePath || data.path || '/')}</span></div>
         <div class="fm-list">${rows || fmEmpty('This folder is empty.')}</div>
         ${fm.preview ? `
           <div class="tool-row" style="margin-top:12px">
@@ -2472,22 +2507,18 @@ function init() {
   const renderStorage = () => {
     if (!toolSheet || toolSheet.hidden) return;
     try { window.__jarvisVaultChanged?.(); } catch {}
+    if (!fm.root) { openStorage(); return; }
     const body = $('toolBody');
     if (!body) return;
-    body.innerHTML = `
-      <div class="fm-tabs">
-        <button type="button" class="fm-tab ${fm.root === 'jarvis' ? 'on' : ''}" data-fm-root="jarvis">JARVIS STORAGE</button>
-        <button type="button" class="fm-tab ${fm.root === 'mobile' ? 'on' : ''}" data-fm-root="mobile">MOBILE STORAGE</button>
+    body.innerHTML = fm.root === 'jarvis' ? `
+      ${Drive.connected() ? `<div class="fm-toolbar">
+        <button type="button" class="tool-btn" data-fm="newfolder">+ FOLDER</button>
+        <button type="button" class="tool-btn" data-fm="newfile">+ FILE</button>
+        <button type="button" class="tool-btn" data-fm="upload">UPLOAD</button>
       </div>
-      ${fm.root === 'jarvis' ? `
-        ${Drive.connected() ? `<div class="fm-toolbar">
-          <button type="button" class="tool-btn" data-fm="newfolder">+ FOLDER</button>
-          <button type="button" class="tool-btn" data-fm="newfile">+ FILE</button>
-          <button type="button" class="tool-btn" data-fm="upload">UPLOAD</button>
-        </div>
-        <input id="fmUpload" class="fm-folder-pick" type="file" multiple>` : ''}
-        ${renderJarvisFiles()}`
-      : renderMobile()}`;
+      <input id="fmUpload" class="fm-folder-pick" type="file" multiple>` : ''}
+      ${renderJarvisFiles()}`
+      : renderMobile();
   };
 
   const loadDriveFolder = async (folderId, label) => {
@@ -2653,6 +2684,7 @@ function init() {
 
   $('toolBody')?.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.closest('[data-fm-pick-root]')) { openStorage(); return; }
     const pick = t.closest('[data-fm-pick]');
     if (pick) { openStorage(pick.dataset.fmPick); return; }
     const rootBtn = t.closest('[data-fm-root]');
@@ -2663,8 +2695,14 @@ function init() {
 
     if (t.closest('[data-fm-mobile-up]')) {
       const base = (fm.mobilePath || '').replace(/\/+$/, '');
+      let rootDir = '/storage/emulated/0';
+      try { rootDir = JSON.parse(nativeStorage().storageState()).root || rootDir; } catch {}
+      if (!base || base === rootDir || base.length <= rootDir.length) {
+        openStorage();
+        return;
+      }
       const cut = base.lastIndexOf('/');
-      fm.mobilePath = cut > 0 ? base.slice(0, cut) : '';
+      fm.mobilePath = cut >= rootDir.length ? base.slice(0, cut) : rootDir;
       fm.preview = null;
       renderStorage();
       return;
@@ -3019,11 +3057,7 @@ function init() {
         </div>`).join('');
       if ($('toolBody')) {
         $('toolBody').innerHTML = `
-          <div class="fm-tabs">
-            <button type="button" class="fm-tab" data-fm-root="jarvis">JARVIS STORAGE</button>
-            <button type="button" class="fm-tab on" data-fm-root="mobile">MOBILE STORAGE</button>
-          </div>
-          <div class="fm-path">${escapeHtml(fm.mobilePath)} · ${files.length} file(s)</div>
+          <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage · ${escapeHtml(fm.mobilePath)} · ${files.length} file(s)</span></div>
           <div class="fm-list">${rows}</div>
           <div class="tool-note">Browser folder view. Tap a text file to preview it; the APK can browse the whole phone.</div>`;
       }
@@ -3550,9 +3584,10 @@ function refreshFromStore() {
 async function enterAppFromCloud() {
   window.__jarvisSkipIntro = true;
   window.__jarvisSkipLock = true;
-  finishBootLoader();
   hideAuth();
+  document.documentElement.classList.remove('intro', 'lock');
   startAppOnce();
+  finishBootLoader();
   // Restore the cloud workspace in the background, then refresh the UI.
   try {
     await syncCloudToLocal();
@@ -3565,6 +3600,7 @@ async function enterAppFromCloud() {
 let _authHandledUser = false;
 let _authListenerBound = false;
 let authSubmitInFlight = false;
+let restoringSession = false;
 
 // One Firebase auth listener for the whole app. Bound only after Auth.init()
 // succeeds, so a slow first import can never leave the login form dead.
@@ -3580,6 +3616,7 @@ function handleAuthUser(user) {
     // ignore the listener until it has finished so a rejected account can
     // never slip into the app.
     if (authSubmitInFlight) return;
+    restoringSession = false;
     try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
     // Token refreshes also fire this; one entry per sign-in is enough.
     if (_authHandledUser) return;
@@ -3587,19 +3624,17 @@ function handleAuthUser(user) {
     enterAppFromCloud();
   } else {
     _authHandledUser = false;
+    if (restoringSession) return;
     try { localStorage.removeItem('jarvis_had_session'); } catch {}
     sessionStorage.removeItem('jarvis_auth_synced');
-    // Firebase fires a null user on first start before it restores a saved
-    // session. Do not flash the login form; only fall back to it when the
-    // session really is gone.
-    setTimeout(() => {
-      if (!Auth.currentUser() && !authSubmitInFlight && !_authHandledUser) showAuthScreen();
-    }, 6000);
+    const host = $('authHost');
+    if (host && !host.hidden) return;
     const passEl = $('authPass');
     if (passEl) passEl.value = '';
     authMode = 'login';
     updateAuthUI();
     showAuthScreen();
+    finishBootLoader();
   }
 }
 
@@ -3615,7 +3650,9 @@ async function boot() {
 
   if (!Auth.isConfigured()) {
     hideAuth();
+    document.documentElement.classList.remove('intro', 'lock');
     startAppOnce();
+    finishBootLoader();
     return;
   }
 
@@ -3636,10 +3673,11 @@ async function boot() {
   const wait = MIN_BOOT_MS - (performance.now() - t0);
   if (wait > 0) await sleep(wait);
 
-  // Loading finished: close the loader, then show the login card or the app.
+  // Show the login screen underneath #introHost BEFORE fading #boot out so
+  // there is never a black frame between loading and login.
   const openLogin = () => {
+    showAuthScreen();
     finishBootLoader();
-    setTimeout(showAuthScreen, 130);
   };
 
   if (initErr) {
@@ -3652,40 +3690,42 @@ async function boot() {
   }
 
   if (!(initRes && initRes.configured)) {
+    hideAuth();
+    document.documentElement.classList.remove('intro', 'lock');
+    startAppOnce();
     finishBootLoader();
-    setTimeout(() => { hideAuth(); startAppOnce(); }, 130);
     return;
   }
 
   const user = Auth.currentUser();
   if (user) {
     localStorage.setItem('jarvis_had_session', '1');
-    // Enter the app right away; the cloud workspace loads in the background.
+    // Mount main app underneath #introHost before fading #boot out.
     _authHandledUser = true;
+    window.__jarvisSkipIntro = true;
+    window.__jarvisSkipLock = true;
+    hideAuth();
+    document.documentElement.classList.remove('intro', 'lock');
+    startAppOnce();
     finishBootLoader();
-    setTimeout(() => {
-      window.__jarvisSkipIntro = true;
-      window.__jarvisSkipLock = true;
-      hideAuth();
-      startAppOnce();
-      bindAuthListener();
-      syncCloudToLocal()
-        .then(() => { Store.reloadFromStorage(); refreshFromStore(); })
-        .catch(() => {})
-        .finally(() => { restoreVaultFromCloud().catch(() => {}); });
-    }, 130);
+    bindAuthListener();
+    syncCloudToLocal()
+      .then(() => { Store.reloadFromStorage(); refreshFromStore(); })
+      .catch(() => {})
+      .finally(() => { restoreVaultFromCloud().catch(() => {}); });
     return;
   }
 
   // The device had a session but Firebase has not restored it yet: keep the
   // loader and let the auth listener enter the app, instead of flashing login.
   if (hadSession) {
+    restoringSession = true;
     bindAuthListener();
     setTimeout(() => {
-      if (!Auth.currentUser()) {
+      restoringSession = false;
+      if (!Auth.currentUser() && $('authHost')?.hidden !== false) {
         localStorage.removeItem('jarvis_had_session');
-        finishBootLoader();
-        showAuthScreen();
+        openLogin();
       }
     }, 6000);
     return;
