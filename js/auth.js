@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-9';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-10';
 
 let app = null;
 let auth = null;
@@ -35,7 +35,13 @@ export const Auth = {
     }
     const { appMod, authMod, fsMod } = await loadFirebase();
     app = appMod.getApps().length ? appMod.getApp() : appMod.initializeApp(firebaseConfig);
-    auth = authMod.getAuth(app);
+    try {
+      auth = authMod.initializeAuth(app, {
+        persistence: [authMod.indexedDBLocalPersistence, authMod.browserLocalPersistence]
+      });
+    } catch {
+      auth = authMod.getAuth(app);
+    }
     db = fsMod.getFirestore(app);
     this.ready = true;
     return { configured: true };
@@ -73,15 +79,31 @@ export const Auth = {
     if (!email) throw new Error('Enter a valid Gmail/number.');
     if (!password || password.length < 6) throw new Error('Password must be at least 6 characters.');
     const cred = await authMod.createUserWithEmailAndPassword(auth, email, password);
+    if (method !== 'phone' && authMod.sendEmailVerification) {
+      try { await authMod.sendEmailVerification(cred.user); } catch {}
+    }
     // Mark accounts that came through the explicit "Create account" flow. A
     // login can then tell a real account from an old auto-created test entry.
     await this.saveProfile(cred.user, {
       method,
       identifier: String(identifier || '').trim(),
       accountKind: 'registered',
+      verifiedEmailRequired: method !== 'phone',
       workspaceAt: Date.now(),
     });
     return cred.user;
+  },
+
+  async resendVerification() {
+    if (!auth?.currentUser || !fb?.authMod?.sendEmailVerification) throw new Error('No pending email session.');
+    await fb.authMod.sendEmailVerification(auth.currentUser);
+    return true;
+  },
+
+  async checkEmailVerified() {
+    if (!auth?.currentUser) return false;
+    await auth.currentUser.reload();
+    return !!auth.currentUser.emailVerified;
   },
 
   async signIn({ method, identifier, password }) {

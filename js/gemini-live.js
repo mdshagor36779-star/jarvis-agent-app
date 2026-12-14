@@ -5,10 +5,10 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-9';
-import { AudioEngine } from './audio.js?v=2026-12-14-9';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-14-9';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-14-9';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-10';
+import { AudioEngine } from './audio.js?v=2026-12-14-10';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-14-10';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-14-10';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SETUP_TIMEOUT_MS = 18000;
@@ -58,12 +58,12 @@ function buildLiveSetup(model, attempt, chatMode = false) {
     setup.setup.outputAudioTranscription = { languageCodes: liveTranscriptionLanguages() };
     setup.setup.realtimeInputConfig = {
       automaticActivityDetection: {
-        // LOW start sensitivity ignores distant/background noise better; the
-        // longer prefix pad keeps the first word intact when speech starts.
-        startOfSpeechSensitivity: 'START_SENSITIVITY_LOW',
+        // HIGH start sensitivity + generous prefix padding keeps every spoken
+        // word intact even when starting softly or speaking Bangladeshi Bangla.
+        startOfSpeechSensitivity: 'START_SENSITIVITY_HIGH',
         endOfSpeechSensitivity: 'END_SENSITIVITY_LOW',
-        prefixPaddingMs: 300,
-        silenceDurationMs: 600,
+        prefixPaddingMs: 450,
+        silenceDurationMs: 700,
       }
     };
   } else {
@@ -89,18 +89,18 @@ let liveSearchBlocked = false;
 
 function liveLanguageCode() {
   const lang = Store.getSettings().lang;
-  if (lang === 'bn') return 'bn-IN';
+  if (lang === 'bn') return 'bn-BD';
   if (lang === 'en') return 'en-US';
   return '';
 }
 
-// Transcription hint list: in auto mode both languages are offered so the
-// recognizer stops swapping Bangla words for English ones and vice versa.
+// Transcription hint list: include bn-BD, bn-IN, and en-US so Bangladeshi
+// Bangla and technical English terms are both transcribed accurately.
 function liveTranscriptionLanguages() {
   const lang = Store.getSettings().lang;
-  if (lang === 'bn') return ['bn-IN'];
+  if (lang === 'bn') return ['bn-BD', 'bn-IN', 'en-US'];
   if (lang === 'en') return ['en-US'];
-  return ['bn-IN', 'en-US'];
+  return ['bn-BD', 'bn-IN', 'en-US'];
 }
 
 function buildLiveInstruction() {
@@ -117,7 +117,7 @@ function buildLiveInstruction() {
     ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
     : '';
 
-  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences. Detail only when the user asks. No long greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule}\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS male / MYRAA female), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools (Storage has an on-device JARVIS vault, mobile files and optional Google Drive), and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
+  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences. Detail only when the user asks. No long greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule}\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS / MYRAA / ARLO / FINN), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools (Storage has mobile files and Google Drive), and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
 }
 
 function buildChatInstruction() {
@@ -137,7 +137,7 @@ function buildChatInstruction() {
   return `${mode.prompt}
 You are replying to a typed chat message. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences; a task report is at most 3 short lines. Detail only when the user explicitly asks. No long greeting, no filler, no repeating the question, no extra suggestions, no offers of help. Never invent facts; if you are unsure, say so plainly. Stay strictly on the user's task.
 The reply is spoken aloud at the same time, so write clean, natural sentences (no markdown tables, no code blocks in normal answers).
-APP KNOWLEDGE: you run inside this JARVIS app and know its settings and tools (models, JARVIS/MYRAA voice, language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage, telemetry cards). Explain them accurately and briefly; never claim a feature that is not real.
+APP KNOWLEDGE: you run inside this JARVIS app and know its settings and tools (models, JARVIS/MYRAA/ARLO/FINN voices, language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage, telemetry cards). Explain them accurately and briefly; never claim a feature that is not real.
 ${langRule}
 Current local time: ${new Date().toString()}.${memBlock}`;
 }

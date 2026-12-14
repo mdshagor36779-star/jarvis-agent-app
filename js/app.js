@@ -4,18 +4,18 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-9';
-import { AudioEngine } from './audio.js?v=2026-12-14-9';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-9';
-import { LiveTts } from './live-tts.js?v=2026-12-14-9';
+} from './store.js?v=2026-12-14-10';
+import { AudioEngine } from './audio.js?v=2026-12-14-10';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-10';
+import { LiveTts } from './live-tts.js?v=2026-12-14-10';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-9';
-import { HUD } from './hud.js?v=2026-12-14-9';
-import { Auth } from './auth.js?v=2026-12-14-9';
-import { VoiceID } from './voice-id.js?v=2026-12-14-9';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-9';
-import { Drive } from './drive.js?v=2026-12-14-9';
+} from './gemini-engine.js?v=2026-12-14-10';
+import { HUD } from './hud.js?v=2026-12-14-10';
+import { Auth } from './auth.js?v=2026-12-14-10';
+import { VoiceID } from './voice-id.js?v=2026-12-14-10';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-10';
+import { Drive } from './drive.js?v=2026-12-14-10';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1294,7 +1294,8 @@ function renderSettings() {
     `<button type="button" data-lang="${k}" aria-pressed="${s.lang === k}">${lbl}</button>`
   ).join('');
 
-  const selectedVoice = (s.voicePersona === 'myraa') ? 'MYRAA' : 'JARVIS';
+  const selectedVoice = (s.voicePersona === 'myraa') ? 'MYRAA'
+    : (s.voicePersona === 'arlo' ? 'ARLO' : (s.voicePersona === 'finn' ? 'FINN' : 'JARVIS'));
 
   const coreDesc = (CORE_MODELS.find(m => m.id === s.coreModel) || {}).desc || '';
 
@@ -1376,6 +1377,8 @@ function renderSettings() {
           <div class="seg voice-seg">
             <button type="button" data-voice="JARVIS" aria-pressed="${selectedVoice === 'JARVIS'}">JARVIS (Male)</button>
             <button type="button" data-voice="MYRAA" aria-pressed="${selectedVoice === 'MYRAA'}">MYRAA (Female)</button>
+            <button type="button" data-voice="ARLO" aria-pressed="${selectedVoice === 'ARLO'}">ARLO (Calm)</button>
+            <button type="button" data-voice="FINN" aria-pressed="${selectedVoice === 'FINN'}">FINN (Bright)</button>
           </div>
         </div>
         <div class="sr wrap">
@@ -1767,8 +1770,14 @@ async function rememberIdentifier(method, identifier) {
 
 function validateAuthInput(identifier, password) {
   if (!identifier) return authMethod === 'phone' ? 'Enter your mobile number.' : 'Enter your Gmail address.';
-  if (authMethod === 'gmail' && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(identifier)) {
-    return 'Wrong Gmail address format (example: you@gmail.com).';
+  if (authMethod === 'gmail') {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(identifier)) {
+      return 'Wrong Gmail address format (example: you@gmail.com).';
+    }
+    const dom = identifier.split('@')[1]?.toLowerCase() || '';
+    if (/^(gmial|gmal|gmil|gnail|gamil)\.com$|^yahooo\.|^yaho\.com$|^hotmal\.com$/.test(dom)) {
+      return 'Invalid email domain spelling. Check your Gmail and try again.';
+    }
   }
   if (authMethod === 'phone') {
     if (/[a-zA-Z]/.test(identifier)) return 'Invalid mobile number. Enter digits only.';
@@ -1785,7 +1794,38 @@ function validateAuthInput(identifier, password) {
 }
 
 function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
-function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); }
+function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); hideVerifyBox(); }
+
+function needsEmailVerification(user) {
+  return !!(user && user.email && !user.email.endsWith('@jarvis-user.local') && !user.emailVerified);
+}
+
+function setVerifyMsg(msg, ok = false) {
+  const el = $('authVerifyMsg');
+  if (!el) return;
+  el.textContent = msg || '';
+  el.className = 'auth-msg' + (ok ? ' ok' : '') + (msg ? ' show' : '');
+}
+
+function showVerifyBox(email) {
+  const fb = $('authFormBody');
+  const vb = $('authVerifyBox');
+  if (fb) fb.hidden = true;
+  if (vb) vb.hidden = false;
+  if ($('authTitle')) $('authTitle').textContent = 'Verify your email';
+  if ($('authSub')) $('authSub').textContent = 'Confirm your Gmail is real to unlock your cloud workspace.';
+  if ($('authVerifyEmail')) $('authVerifyEmail').textContent = email || '';
+  setVerifyMsg('');
+  showAuthScreen();
+}
+
+function hideVerifyBox() {
+  const fb = $('authFormBody');
+  const vb = $('authVerifyBox');
+  if (fb) fb.hidden = false;
+  if (vb) vb.hidden = true;
+  setVerifyMsg('');
+}
 
 function showAuthScreen() {
   document.documentElement.classList.remove('lock');
@@ -1793,6 +1833,23 @@ function showAuthScreen() {
   const mainApp = document.querySelector('main.app');
   if (mainApp) mainApp.removeAttribute('inert');
   showAuth();
+}
+
+function resetWorkspaceForSwitch(newUid = '') {
+  try {
+    const prevUid = localStorage.getItem('jarvis_active_uid') || '';
+    if (prevUid !== (newUid || '')) {
+      Store.resetAccountWorkspace();
+      try { Vault.importAll('{}'); } catch {}
+      try { Drive.disconnect(); } catch {}
+      cloudRestoreDone = false;
+      vaultRestoreTried = false;
+      vaultCloudHash = '';
+      apiTestBanner = { msg: '', cls: '' };
+      if (newUid) localStorage.setItem('jarvis_active_uid', newUid);
+      else localStorage.removeItem('jarvis_active_uid');
+    }
+  } catch {}
 }
 
 function finishBootLoader() {
@@ -1849,8 +1906,7 @@ async function syncCloudToLocal() {
       }
       if (!data) return false;
       if (data.settings && typeof data.settings === 'object') {
-        const cur = Store.getSettings();
-        Store.updateSettings({ ...data.settings, apiKey: data.settings.apiKey || cur.apiKey });
+        Store.updateSettings({ ...data.settings, apiKey: data.settings.apiKey || '' });
       }
       if (Array.isArray(data.sessions) && data.sessions.length) {
         localStorage.setItem('jarvis_agent_v2_sessions', JSON.stringify(data.sessions));
@@ -1921,25 +1977,32 @@ async function restoreVaultFromCloud() {
 
 window.__jarvisVaultChanged = () => { try { scheduleCloudSave(); } catch {} };
 
-function scheduleCloudSave() {
-  if (!Auth.currentUser()) return;
-  // Never push local state before the account's cloud document was read.
-  if (!cloudRestoreDone) return;
+async function flushCloudSave() {
+  if (!Auth.currentUser()) return false;
+  if (!cloudRestoreDone) return false;
   clearTimeout(cloudSaveTimer);
-  cloudSaveTimer = setTimeout(async () => {
-    try {
-      const sessions = JSON.parse(localStorage.getItem('jarvis_agent_v2_sessions') || '[]');
-      const activeSessionId = JSON.parse(localStorage.getItem('jarvis_agent_v2_activeSessionId') || 'null');
-      const memories = JSON.parse(localStorage.getItem('jarvis_agent_v2_memories') || '[]');
-      const tasks = JSON.parse(localStorage.getItem('jarvis_agent_v2_tasks') || '[]');
-      // Voice fingerprints are private to this phone; never send them to the
-      // cloud account. Everything else (including the API key) restores.
-      const settingsForCloud = { ...Store.getSettings() };
-      delete settingsForCloud.voiceProfiles;
-      await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks });
-      await backUpVaultToCloud();
-    } catch (e) { console.warn('cloud save failed', e); }
-  }, 1500);
+  try {
+    const sessions = JSON.parse(localStorage.getItem('jarvis_agent_v2_sessions') || '[]');
+    const activeSessionId = JSON.parse(localStorage.getItem('jarvis_agent_v2_activeSessionId') || 'null');
+    const memories = JSON.parse(localStorage.getItem('jarvis_agent_v2_memories') || '[]');
+    const tasks = JSON.parse(localStorage.getItem('jarvis_agent_v2_tasks') || '[]');
+    // Voice fingerprints are private to this phone; never send them to the
+    // cloud account. Everything else (including the API key) restores.
+    const settingsForCloud = { ...Store.getSettings() };
+    delete settingsForCloud.voiceProfiles;
+    await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks });
+    await backUpVaultToCloud();
+    return true;
+  } catch (e) {
+    console.warn('cloud save failed', e);
+    return false;
+  }
+}
+
+function scheduleCloudSave() {
+  if (!Auth.currentUser() || !cloudRestoreDone) return;
+  clearTimeout(cloudSaveTimer);
+  cloudSaveTimer = setTimeout(() => { flushCloudSave().catch(() => {}); }, 800);
 }
 
 async function handleAuthSubmit() {
@@ -1959,17 +2022,21 @@ async function handleAuthSubmit() {
       // Login never creates an account. Only the explicit Create account
       // button is allowed to sign a new email up.
       signedIn = await Auth.signIn({ method: authMethod, identifier, password });
+      if (needsEmailVerification(signedIn)) {
+        authSubmitInFlight = false;
+        setAuthBusy(false);
+        try { await Auth.resendVerification(); } catch {}
+        showVerifyBox(signedIn.email);
+        return;
+      }
       // A login must lead to a real, saved workspace. Accounts left behind by
       // the old auto-create behaviour have no workspace, so they are refused
       // instead of opening an empty app that looks like a successful login.
       let data;
       try {
-        // Login must finish in under two seconds. A Firestore read is usually
-        // much faster; if it is slow, the validated credentials still open the
-        // app and the workspace restores in the background.
         data = await Promise.race([
           Auth.loadUserData(),
-          new Promise((resolve) => setTimeout(() => resolve(undefined), 1200)),
+          new Promise((resolve) => setTimeout(() => resolve(undefined), 2400)),
         ]);
       } catch (e) { data = undefined; }
       if (data === null || (data && !workspaceLooksReal(data))) {
@@ -1982,18 +2049,22 @@ async function handleAuthSubmit() {
           { code: 'auth/user-not-found' }
         );
       }
-      // Reuse this read for the restore so entering the app does not need a
-      // second Firestore round trip.
       if (data && typeof data === 'object') prefetchedCloudData = data;
     } else {
       signedIn = await Auth.signUp({ method: authMethod, identifier, password });
+      if (needsEmailVerification(signedIn)) {
+        await rememberIdentifier(authMethod, identifier);
+        authSubmitInFlight = false;
+        setAuthBusy(false);
+        showVerifyBox(signedIn.email);
+        return;
+      }
     }
     await rememberIdentifier(authMethod, identifier);
+    if (signedIn?.uid) resetWorkspaceForSwitch(signedIn.uid);
     authSubmitInFlight = false;
     bindAuthListener();
     setAuthMsg('Signed in. Loading your workspace…', true);
-    // Enter directly as well: the auth listener is the normal path, this
-    // guarantees the dialog closes even if a state event is missed.
     if (signedIn) handleAuthUser(signedIn);
   } catch (e) {
     authSubmitInFlight = false;
@@ -2039,6 +2110,43 @@ function initAuthUI() {
   });
   $('authPass')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') handleAuthSubmit(); });
   $('authId')?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); $('authPass')?.focus(); } });
+  $('btnAuthVerifyCheck')?.addEventListener('click', async () => {
+    const btn = $('btnAuthVerifyCheck');
+    if (btn) btn.disabled = true;
+    setVerifyMsg('Checking verification…', true);
+    try {
+      const ok = await Auth.checkEmailVerified();
+      if (!ok) {
+        setVerifyMsg('Not verified yet. Open the link in your Gmail inbox, then tap again.');
+        return;
+      }
+      const u = Auth.currentUser();
+      if (u) {
+        await Auth.saveProfile(u, { workspaceAt: Date.now(), emailVerified: true }).catch(() => {});
+        resetWorkspaceForSwitch(u.uid);
+        hideVerifyBox();
+        _authHandledUser = false;
+        handleAuthUser(u);
+      }
+    } catch (e) {
+      setVerifyMsg(e?.message || 'Could not verify yet.');
+    } finally {
+      if (btn) btn.disabled = false;
+    }
+  });
+  $('btnAuthVerifyResend')?.addEventListener('click', async () => {
+    try {
+      await Auth.resendVerification();
+      setVerifyMsg('Verification link resent! Check Inbox & Spam.', true);
+    } catch (e) {
+      setVerifyMsg(authErrorText(e, 'gmail'));
+    }
+  });
+  $('btnAuthVerifyBack')?.addEventListener('click', async () => {
+    try { await Auth.signOut(); } catch {}
+    hideVerifyBox();
+    updateAuthUI();
+  });
   updateAuthUI();
 }
 
@@ -3345,6 +3453,12 @@ function init() {
       if (v === 'MYRAA') {
         Store.updateSettings({ voicePersona: 'myraa', ttsVoice: 'Kore' });
         toast('MYRAA (Female) voice selected.');
+      } else if (v === 'ARLO') {
+        Store.updateSettings({ voicePersona: 'arlo', ttsVoice: 'Orus' });
+        toast('ARLO voice selected.');
+      } else if (v === 'FINN') {
+        Store.updateSettings({ voicePersona: 'finn', ttsVoice: 'Fenrir' });
+        toast('FINN voice selected.');
       } else {
         Store.updateSettings({ voicePersona: 'jarvis', ttsVoice: 'Charon' });
         toast('JARVIS (Male) voice selected.');
@@ -3358,6 +3472,7 @@ function init() {
       t.textContent = 'SIGNING OUT…';
       try {
         await Auth.signOut();
+        resetWorkspaceForSwitch('');
         try { localStorage.removeItem('jarvis_had_session'); } catch {}
         // Ensure the login screen is visible even if the auth event is late.
         try { document.querySelectorAll('.screen-pane.open').forEach(p => p.classList.remove('open')); } catch (_) {}
@@ -3446,6 +3561,8 @@ function init() {
         apiKeyDraft = '';
       }
       await runApiTest();
+      cloudRestoreDone = true;
+      await flushCloudSave();
       // Refresh the "saved" hint / REMOVE button without rebuilding the inputs.
       const stat = $('apiTestStat');
       if (stat) stat.textContent = apiTestBanner.msg;
@@ -3465,6 +3582,8 @@ function init() {
       chatLive = null;
       chatLiveReady = null;
       chatLivePrimed = false;
+      cloudRestoreDone = true;
+      await flushCloudSave();
       renderSettings();
       return;
     }
@@ -3598,22 +3717,35 @@ function refreshFromStore() {
     renderChatMessages();
     updateChatHeaderControls();
     updateTasksBadge();
+    renderSettings();
+    renderDrawer();
+    const s = Store.getSettings();
+    setChatStatus(s.apiKey ? 'ready' : 'unavailable');
+    if (s.apiKey && s.autoSpeak && s.ttsEngine === 'gemini') {
+      try { LiveTts.preconnect(); } catch {}
+    }
   } catch (e) { console.warn('refresh failed', e); }
 }
 
 async function enterAppFromCloud() {
   window.__jarvisSkipIntro = true;
   window.__jarvisSkipLock = true;
+  const cu = Auth.currentUser();
+  if (cu?.uid) resetWorkspaceForSwitch(cu.uid);
+  // Restore cloud data BEFORE revealing the Home HUD so restored API key, chats,
+  // and settings appear immediately without showing an empty flash.
+  try {
+    await Promise.race([
+      syncCloudToLocal(),
+      new Promise(r => setTimeout(r, 2500)),
+    ]);
+    Store.reloadFromStorage();
+  } catch (e) { console.warn(e); }
   hideAuth();
   document.documentElement.classList.remove('intro', 'lock');
   startAppOnce();
+  refreshFromStore();
   finishBootLoader();
-  // Restore the cloud workspace in the background, then refresh the UI.
-  try {
-    await syncCloudToLocal();
-    Store.reloadFromStorage();
-    refreshFromStore();
-  } catch (e) { console.warn(e); }
   restoreVaultFromCloud().catch(() => {});
 }
 
@@ -3637,6 +3769,12 @@ function handleAuthUser(user) {
     // never slip into the app.
     if (authSubmitInFlight) return;
     restoringSession = false;
+    if (needsEmailVerification(user)) {
+      _authHandledUser = false;
+      showVerifyBox(user.email);
+      finishBootLoader();
+      return;
+    }
     try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
     if (user.email) {
       if (user.email.endsWith('@jarvis-user.local')) {
@@ -3659,6 +3797,7 @@ function handleAuthUser(user) {
     const passEl = $('authPass');
     if (passEl) passEl.value = '';
     authMode = 'login';
+    hideVerifyBox();
     updateAuthUI();
     showAuthScreen();
     finishBootLoader();
@@ -3672,11 +3811,10 @@ async function boot() {
   try { HUD.initLayoutScaling(); } catch {}
   try { HUD.initRain($('rainCanvas')); } catch {}
   initAuthUI();
-  // Remember that this device was signed in, so a slow Firebase start shows
-  // "restoring session" instead of the login form.
   const hadSession = localStorage.getItem('jarvis_had_session') === '1';
 
   if (!Auth.isConfigured()) {
+    await sleep(2100);
     hideAuth();
     document.documentElement.classList.remove('intro', 'lock');
     startAppOnce();
@@ -3684,25 +3822,36 @@ async function boot() {
     return;
   }
 
-  // The loading screen is consumed here, so it must not replay after login.
   window.__jarvisSkipIntro = true;
   window.__jarvisSkipLock = true;
   hideAuth();
 
   const t0 = performance.now();
-  const MIN_BOOT_MS = 450;
+  // Always let the full loading sequence & progress bar finish (100%) before
+  // transitioning to the Login or Home screen — never skip early.
+  const MIN_BOOT_MS = 2100;
   let initRes = null;
   let initErr = null;
 
   const initTask = Auth.init().then((r) => { initRes = r; }).catch((e) => { initErr = e; });
   await Promise.race([initTask, sleep(3200)]);
 
-  // Let the loading animation play even on a fast connection.
-  const wait = MIN_BOOT_MS - (performance.now() - t0);
-  if (wait > 0) await sleep(wait);
+  const user = Auth.currentUser();
+  let earlySync = null;
+  if (user && !needsEmailVerification(user)) {
+    resetWorkspaceForSwitch(user.uid);
+    earlySync = syncCloudToLocal().then(() => { Store.reloadFromStorage(); }).catch(() => {});
+  }
 
-  // Show the login screen underneath #introHost BEFORE fading #boot out so
-  // there is never a black frame between loading and login.
+  // Wait for both loading bar completion (MIN_BOOT_MS) AND initial cloud sync (if signed in).
+  const wait = MIN_BOOT_MS - (performance.now() - t0);
+  await Promise.all([
+    wait > 0 ? sleep(wait) : Promise.resolve(),
+    earlySync ? Promise.race([earlySync, sleep(2200)]) : Promise.resolve(),
+  ]);
+
+  // Show destination underneath #introHost BEFORE fading #boot out so there is
+  // never a blank or black frame between loading and Login/Home.
   const openLogin = () => {
     showAuthScreen();
     finishBootLoader();
@@ -3712,7 +3861,6 @@ async function boot() {
     console.warn('Auth init failed', initErr);
     openLogin();
     setAuthMsg('Could not reach the login service. Check your internet, then tap LOG IN to retry.');
-    // Keep retrying quietly: once Firebase loads, sign-in events reach the app.
     Auth.init().then(() => bindAuthListener()).catch(() => {});
     return;
   }
@@ -3725,27 +3873,25 @@ async function boot() {
     return;
   }
 
-  const user = Auth.currentUser();
   if (user) {
+    if (needsEmailVerification(user)) {
+      bindAuthListener();
+      showVerifyBox(user.email);
+      finishBootLoader();
+      return;
+    }
     localStorage.setItem('jarvis_had_session', '1');
-    // Mount main app underneath #introHost before fading #boot out.
     _authHandledUser = true;
-    window.__jarvisSkipIntro = true;
-    window.__jarvisSkipLock = true;
     hideAuth();
     document.documentElement.classList.remove('intro', 'lock');
     startAppOnce();
+    refreshFromStore();
     finishBootLoader();
     bindAuthListener();
-    syncCloudToLocal()
-      .then(() => { Store.reloadFromStorage(); refreshFromStore(); })
-      .catch(() => {})
-      .finally(() => { restoreVaultFromCloud().catch(() => {}); });
+    restoreVaultFromCloud().catch(() => {});
     return;
   }
 
-  // The device had a session but Firebase has not restored it yet: keep the
-  // loader and let the auth listener enter the app, instead of flashing login.
   if (hadSession) {
     restoringSession = true;
     bindAuthListener();
@@ -3755,7 +3901,7 @@ async function boot() {
         localStorage.removeItem('jarvis_had_session');
         openLogin();
       }
-    }, 6000);
+    }, 3500);
     return;
   }
 

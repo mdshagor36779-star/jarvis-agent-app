@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-14-9';
+import { Store } from './store.js?v=2026-12-14-10';
 
 export const HUD = {
   initLayoutScaling() {
@@ -49,7 +49,24 @@ export const HUD = {
       const sc = document.scrollingElement || document.documentElement;
       if (sc && sc.scrollTop) sc.scrollTop = 0;
     };
-    document.addEventListener('focusout', () => setTimeout(resetScroll, 90));
+    let kbTimer = null;
+    document.addEventListener('focusin', (e) => {
+      const tag = e.target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') {
+        clearTimeout(kbTimer);
+        document.documentElement.classList.add('kb-open');
+      }
+    });
+    document.addEventListener('focusout', () => {
+      clearTimeout(kbTimer);
+      kbTimer = setTimeout(() => {
+        const tag = document.activeElement?.tagName;
+        if (tag !== 'INPUT' && tag !== 'TEXTAREA') {
+          document.documentElement.classList.remove('kb-open');
+        }
+        resetScroll();
+      }, 90);
+    });
   },
 
   initRain(canvas) {

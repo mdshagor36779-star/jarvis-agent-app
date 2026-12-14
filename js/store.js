@@ -27,16 +27,20 @@ export const TTS_MODELS = [
 export const VOICE_PERSONAS = {
   jarvis: { id: 'JARVIS', label: 'JARVIS (Male)', ttsVoice: 'Charon', gender: 'male' },
   myraa:  { id: 'MYRAA',  label: 'MYRAA (Female)', ttsVoice: 'Kore',   gender: 'female' },
+  arlo:   { id: 'ARLO',   label: 'ARLO (Calm)',   ttsVoice: 'Orus',   gender: 'male' },
+  finn:   { id: 'FINN',   label: 'FINN (Bright)', ttsVoice: 'Fenrir', gender: 'male' },
 };
 
 export const TTS_VOICES = [
-  'JARVIS', 'MYRAA'
+  'JARVIS', 'MYRAA', 'ARLO', 'FINN'
 ];
 
 // One voice for everything: chat TTS and realtime voice both use this name.
 export function resolveVoiceName(settings) {
   const s = settings || {};
   if (s.voicePersona === 'myraa') return 'Kore';
+  if (s.voicePersona === 'arlo') return 'Orus';
+  if (s.voicePersona === 'finn') return 'Fenrir';
   return 'Charon';
 }
 
@@ -144,15 +148,15 @@ if (!state.settings.apiKey) {
 
 // Voice persona migration
 if (!state.settings.voicePersona) {
-  state.settings.voicePersona = (state.settings.ttsVoice === 'Kore' || state.settings.ttsVoice === 'Aoede') ? 'myraa' : 'jarvis';
+  const tv = state.settings.ttsVoice;
+  state.settings.voicePersona = (tv === 'Kore' || tv === 'Aoede') ? 'myraa'
+    : (tv === 'Orus' ? 'arlo' : (tv === 'Fenrir' ? 'finn' : 'jarvis'));
   lsWrite('settings', state.settings);
 }
-if (state.settings.voicePersona === 'myraa') {
-  state.settings.ttsVoice = 'Kore';
-} else {
+if (!['jarvis', 'myraa', 'arlo', 'finn'].includes(state.settings.voicePersona)) {
   state.settings.voicePersona = 'jarvis';
-  state.settings.ttsVoice = 'Charon';
 }
+state.settings.ttsVoice = resolveVoiceName(state.settings);
 
 // Validate model ids in case of stale localStorage
 if (!CORE_MODELS.some(m => m.id === state.settings.coreModel)) {
@@ -282,6 +286,27 @@ export const Store = {
     const key = state.settings.apiKey;
     state.settings = Object.assign({}, DEFAULT_SETTINGS, { apiKey: key });
     saveSettings();
+  },
+
+  resetAccountWorkspace() {
+    state.settings = Object.assign({}, DEFAULT_SETTINGS, { apiKey: '' });
+    state.sessions = [];
+    state.activeSessionId = '';
+    state.tasks = [];
+    state.memories = [];
+    state.execLog = [];
+    try { localStorage.removeItem('jarvis_gemini_key'); } catch {}
+    lsWrite('settings', state.settings);
+    lsWrite('sessions', state.sessions);
+    lsWrite('activeSessionId', state.activeSessionId);
+    lsWrite('tasks', state.tasks);
+    lsWrite('memories', state.memories);
+    ensureSession();
+    notify('settings');
+    notify('sessions');
+    notify('tasks');
+    notify('memories');
+    notify('exec');
   },
 
   getSessions() {

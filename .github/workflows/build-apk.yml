@@ -91,7 +91,7 @@ jobs:
                 `    <service\n          android:name=".JarvisForegroundService"\n          android:exported="false"\n          android:foregroundServiceType="microphone" />\n    </application>`);
             }
             if (!xml.includes("requestLegacyExternalStorage")) {
-              xml = xml.replace("<application", "<application android:requestLegacyExternalStorage=\"true\"");
+              xml = xml.replace("<application", "<application android:requestLegacyExternalStorage=\"true\" android:hardwareAccelerated=\"true\"");
             }
             if (!xml.includes("windowSoftInputMode")) {
               xml = xml.replace("<activity", "<activity android:windowSoftInputMode=\"adjustResize\"");
@@ -107,16 +107,19 @@ jobs:
           cat << 'EOF' > android/app/src/main/res/drawable/jarvis_launch_bg.xml
           <?xml version="1.0" encoding="utf-8"?>
           <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-              <gradient
-                  android:type="radial"
-                  android:gradientRadius="65%p"
-                  android:centerX="50%"
-                  android:centerY="42%"
-                  android:startColor="#063049"
-                  android:centerColor="#031321"
-                  android:endColor="#02060d" />
+              <solid android:color="#02060d" />
           </shape>
           EOF
+
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/build.gradle";
+            let g = fs.readFileSync(p, "utf8");
+            const vc = Number(process.env.GITHUB_RUN_NUMBER || 10) + 100;
+            g = g.replace(/versionCode\s+\d+/, "versionCode " + vc);
+            g = g.replace(/versionName\s+"[^"]+"/, "versionName \"1.0." + vc + "\"");
+            fs.writeFileSync(p, g);
+          '
 
           STYLES="android/app/src/main/res/values/styles.xml"
           if [ -f "$STYLES" ]; then
@@ -203,7 +206,7 @@ jobs:
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
                   try {
-                      getWindow().getDecorView().setBackgroundColor(Color.parseColor("#031321"));
+                      getWindow().getDecorView().setBackgroundColor(Color.parseColor("#02060d"));
                   } catch (Exception ignored) { }
 
                   getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
@@ -257,7 +260,7 @@ jobs:
                   try {
                       if (getBridge() != null && getBridge().getWebView() != null) {
                           WebView wv = getBridge().getWebView();
-                          wv.setBackgroundColor(Color.parseColor("#031321"));
+                          wv.setBackgroundColor(Color.parseColor("#02060d"));
                           if (!bridgeAttached) {
                               wv.addJavascriptInterface(new JarvisNative(this), "JarvisNative");
                               bridgeAttached = true;
@@ -330,6 +333,14 @@ jobs:
 
       - name: Build Debug APK
         run: |
+          mkdir -p ~/.android
+          if [ -n "${{ secrets.JARVIS_SIGN_KEY_PEM }}" ] && [ -n "${{ secrets.JARVIS_SIGN_CERT_PEM }}" ]; then
+            printf '%s\n' "${{ secrets.JARVIS_SIGN_KEY_PEM }}" > /tmp/jk.pem
+            printf '%s\n' "${{ secrets.JARVIS_SIGN_CERT_PEM }}" > /tmp/jc.pem
+            openssl pkcs12 -export -inkey /tmp/jk.pem -in /tmp/jc.pem -name androiddebugkey -passout pass:android -out ~/.android/debug.keystore
+            rm -f /tmp/jk.pem /tmp/jc.pem
+            echo "Loaded persistent signing keystore from secrets."
+          fi
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug

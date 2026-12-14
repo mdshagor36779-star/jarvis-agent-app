@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#02060d">
   <title>JARVIS · AI Agent</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><circle cx='16' cy='16' r='10' fill='%2319c8ff'/></svg>">
   <style>
     *{box-sizing:border-box;margin:0}
     html,body{background:#02060d;color:#8fe6ff;height:100%;overflow:hidden;font-family:'Share Tech Mono',ui-monospace,Menlo,monospace}
@@ -22,12 +23,12 @@
     #boot .boot-lines div{display:flex;justify-content:space-between;opacity:0}
     #boot .pg{width:100%;height:3px;background:#0b3a52;border-radius:2px;overflow:hidden}
   </style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-9">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-10">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-9">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-9">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-9">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-10">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-10">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-10">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -56,45 +57,59 @@
         <h1 class="auth-title" id="authTitle">Welcome back</h1>
         <p class="auth-sub" id="authSub">Log in to continue to your agent.</p>
 
-        <div class="auth-tabs" role="tablist" aria-label="Login method">
-          <button type="button" class="auth-tab active" data-auth-tab="gmail" role="tab">Gmail</button>
-          <button type="button" class="auth-tab" data-auth-tab="phone" role="tab">Mobile number</button>
+        <div id="authFormBody">
+          <div class="auth-tabs" role="tablist" aria-label="Login method">
+            <button type="button" class="auth-tab active" data-auth-tab="gmail" role="tab">Gmail</button>
+            <button type="button" class="auth-tab" data-auth-tab="phone" role="tab">Mobile number</button>
+          </div>
+
+          <div class="auth-field">
+            <label class="auth-label" id="authIdLabel" for="authId">Gmail address</label>
+            <div class="auth-input-wrap">
+              <span class="auth-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/></svg>
+              </span>
+              <input class="auth-in" id="authId" type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@gmail.com">
+            </div>
+          </div>
+
+          <div class="auth-field">
+            <label class="auth-label" for="authPass">Password</label>
+            <div class="auth-input-wrap">
+              <span class="auth-ico" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
+              </span>
+              <input class="auth-in" id="authPass" type="password" autocomplete="current-password" placeholder="Enter your password">
+              <button type="button" class="auth-eye" id="btnAuthEye" aria-label="Show password" aria-pressed="false">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
+              </button>
+            </div>
+          </div>
+
+          <div id="authMsg" class="auth-msg" role="status" aria-live="polite"></div>
+
+          <button type="button" class="auth-main" id="btnAuthSubmit">
+            <span class="auth-spin" aria-hidden="true"></span>
+            <span class="auth-main-txt">LOG IN</span>
+          </button>
+
+          <p class="auth-switch">
+            <span id="authSwitchTxt">New to Jarvis?</span>
+            <button type="button" class="auth-link" id="btnAuthToggle">Create an account</button>
+          </p>
         </div>
 
-        <div class="auth-field">
-          <label class="auth-label" id="authIdLabel" for="authId">Gmail address</label>
-          <div class="auth-input-wrap">
-            <span class="auth-ico" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2.5"/><path d="m4 7 8 6 8-6"/></svg>
-            </span>
-            <input class="auth-in" id="authId" type="email" inputmode="email" autocomplete="username" autocapitalize="none" spellcheck="false" placeholder="you@gmail.com">
+        <div id="authVerifyBox" hidden>
+          <p class="auth-sub" style="margin-bottom:10px">Verification link sent to <b id="authVerifyEmail" style="color:#d6f6ff"></b>. Open your email and tap the link to verify your account.</p>
+          <div id="authVerifyMsg" class="auth-msg" role="status" aria-live="polite"></div>
+          <button type="button" class="auth-main" id="btnAuthVerifyCheck">
+            <span class="auth-main-txt">I'VE VERIFIED · CONTINUE</span>
+          </button>
+          <div style="display:flex;gap:8px;margin-top:10px">
+            <button type="button" class="tool-btn" id="btnAuthVerifyResend" style="flex:1">RESEND LINK</button>
+            <button type="button" class="tool-btn" id="btnAuthVerifyBack" style="flex:1">CHANGE ACCOUNT</button>
           </div>
         </div>
-
-        <div class="auth-field">
-          <label class="auth-label" for="authPass">Password</label>
-          <div class="auth-input-wrap">
-            <span class="auth-ico" aria-hidden="true">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
-            </span>
-            <input class="auth-in" id="authPass" type="password" autocomplete="current-password" placeholder="Enter your password">
-            <button type="button" class="auth-eye" id="btnAuthEye" aria-label="Show password" aria-pressed="false">
-              <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12Z"/><circle cx="12" cy="12" r="3"/></svg>
-            </button>
-          </div>
-        </div>
-
-        <div id="authMsg" class="auth-msg" role="status" aria-live="polite"></div>
-
-        <button type="button" class="auth-main" id="btnAuthSubmit">
-          <span class="auth-spin" aria-hidden="true"></span>
-          <span class="auth-main-txt">LOG IN</span>
-        </button>
-
-        <p class="auth-switch">
-          <span id="authSwitchTxt">New to Jarvis?</span>
-          <button type="button" class="auth-link" id="btnAuthToggle">Create an account</button>
-        </p>
 
         <div class="auth-note">
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/></svg>
@@ -136,14 +151,13 @@
       </div>
       <div class="bot">
         <div class="boot-lines">
-          <div><span>GEMINI CORE</span><em>READY</em></div>
-          <div><span>LIVE VOICE LINK</span><em>STANDBY</em></div>
-          <div><span>STT / TTS ENGINE</span><em>ARMED</em></div>
+          <div><span>AUTH &amp; CLOUD</span><em>READY</em></div>
+          <div><span>GEMINI CORE</span><em>ONLINE</em></div>
+          <div><span>VOICE / STT</span><em>ARMED</em></div>
           <div><span>TOOL SANDBOX</span><em>NOMINAL</em></div>
           <div><span>WELCOME BACK, SIR</span></div>
         </div>
         <div class="pg"><i></i></div>
-        <button type="button" id="skipIntroBtn" class="skip-btn">SKIP</button>
       </div>
     </div>
   </div>
@@ -470,7 +484,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-9';
+      var BUILD = '2026-12-14-10';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -493,6 +507,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = window.JARVIS_DRIVE_CLIENT_ID || "";</script>
-  <script type="module" src="./js/app.js?v=2026-12-14-9"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-10"></script>
 </body>
 </html>

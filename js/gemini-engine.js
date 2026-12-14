@@ -7,9 +7,9 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-9';
-import { AudioEngine } from './audio.js?v=2026-12-14-9';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-14-9';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-10';
+import { AudioEngine } from './audio.js?v=2026-12-14-10';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-14-10';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -784,12 +784,12 @@ export const GeminiTTS = new StreamingTtsManager();
 function sttLanguageHint() {
   const lang = Store.getSettings().lang;
   if (lang === 'bn') {
-    return 'Write the transcript in Bengali script using natural Bangla. If the speaker uses English or another language, translate what was said into Bangla instead of transliterating it. Never write Bangla in Latin letters.';
+    return 'Write spoken Bangla naturally in Bengali script (বাংলা). Keep English app/tech terms (like JARVIS, API key, Google Drive, Firebase, login, APK, phone, Chat) cleanly as spoken without garbling them. Never transliterate Bangla sentences into Latin letters.';
   }
   if (lang === 'en') {
-    return 'Write the transcript in English. If the speaker uses Bangla or another language, translate what was said into natural English.';
+    return 'Write the transcript in natural English. If the speaker uses Bangla words, translate them accurately into clear English.';
   }
-  return 'The speaker may speak Bangla or English, sometimes mixed. Write exactly what was said in the script of the language used, and never transliterate Bangla into Latin letters.';
+  return 'The speaker may speak Bangla or English, or mixed Banglish. Transcribe accurately word for word in natural Bengali script for Bangla and English script for English words. Never write Bangla in Latin letters.';
 }
 
 function cleanTranscript(raw) {
