@@ -88,6 +88,11 @@ export const DEFAULT_SETTINGS = {
   lockEnabled: true,
   introEnabled: true,
   uiSound: true,
+  // Voice ID: answer only recognised voices. Off by default; the user enrols
+  // their own voice in Settings. The fingerprints never leave the phone.
+  ownerLock: false,
+  ownerOutside: false,
+  voiceProfiles: [],
 };
 
 function lsRead(key, fallback) {

@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-13-5';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-1';
 
 let app = null;
 let auth = null;
@@ -57,7 +57,14 @@ export const Auth = {
     if (!email) throw new Error('Enter a valid Gmail/number.');
     if (!password || password.length < 6) throw new Error('Password must be at least 6 characters.');
     const cred = await authMod.createUserWithEmailAndPassword(auth, email, password);
-    await this.saveProfile(cred.user, { method, identifier: String(identifier||'').trim() });
+    // Mark accounts that came through the explicit "Create account" flow. A
+    // login can then tell a real account from an old auto-created test entry.
+    await this.saveProfile(cred.user, {
+      method,
+      identifier: String(identifier || '').trim(),
+      accountKind: 'registered',
+      workspaceAt: Date.now(),
+    });
     return cred.user;
   },
 
@@ -71,25 +78,11 @@ export const Auth = {
     return cred.user;
   },
 
-  // Log in, and if the account does not exist yet, create it with the same
-  // details. Prevents the common "login failed" dead end for new users.
+  // Login is login only. Creating an account is an explicit, separate action
+  // so a mistyped email or a wrong password can never silently become a new
+  // account (which also made it look like a wrong password had worked).
   async signInOrCreate({ method, identifier, password }) {
-    try {
-      return await this.signIn({ method, identifier, password });
-    } catch (e) {
-      const code = e?.code || '';
-      const missing = code === 'auth/user-not-found'
-        || code === 'auth/invalid-credential'
-        || code === 'auth/invalid-login-credentials';
-      if (!missing) throw e;
-      try {
-        return await this.signUp({ method, identifier, password });
-      } catch (e2) {
-        // Account actually exists -> the original attempt had a bad password.
-        if (e2?.code === 'auth/email-already-in-use') throw e;
-        throw e2;
-      }
-    }
+    return this.signIn({ method, identifier, password });
   },
 
   async signOut() {
@@ -121,7 +114,7 @@ export const Auth = {
     if (!db || !auth?.currentUser) return false;
     const { fsMod } = fb;
     const ref = fsMod.doc(db, 'users', auth.currentUser.uid);
-    await fsMod.setDoc(ref, { ...patch, updatedAt: Date.now() }, { merge: true });
+    await fsMod.setDoc(ref, { ...patch, workspaceAt: Date.now(), updatedAt: Date.now() }, { merge: true });
     return true;
   }
 };

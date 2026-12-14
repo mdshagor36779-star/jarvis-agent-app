@@ -7,9 +7,9 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-13-5';
-import { AudioEngine } from './audio.js?v=2026-12-13-5';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-13-5';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-1';
+import { AudioEngine } from './audio.js?v=2026-12-14-1';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-14-1';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -176,11 +176,14 @@ async function postInteractionWithFallback(buildBody, candidates, key, hooks = {
 function buildSystemInstruction() {
   const s = Store.getSettings();
   const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
+  // The selected language is a hard lock: it controls the reply even when the
+  // user types or speaks another language. This is what stops the assistant
+  // drifting into English transliteration of Bangla speech, or the reverse.
   const langRule = s.lang === 'en'
-    ? 'Reply in English unless the user writes in another language.'
+    ? 'LANGUAGE LOCK: answer ONLY in clear English, even if the user writes or speaks Bangla. Never answer in Bangla.'
     : s.lang === 'auto'
-      ? 'Reply in the same language the user writes or speaks in.'
-      : 'Reply in natural Bangla (Bengali script) by default. If the user writes in English, reply in English.';
+      ? 'LANGUAGE RULE: answer in the same language as the user\'s latest message. Never mix two languages in one sentence.'
+      : 'LANGUAGE LOCK: answer ONLY in natural Bangla (Bengali script), even if the user writes or speaks English. Never answer in English and never write Bangla in Latin letters.';
 
   const mems = Store.getMemories();
   const memBlock = mems.length
@@ -197,12 +200,13 @@ function buildSystemInstruction() {
     ? 'You are MYRAA, a fast personal AI assistant.'
     : 'You are JARVIS, a fast personal AI assistant.';
   const style = persona === 'myraa'
-    ? 'Style: friendly, clear, confident, short. No filler. Never skip important work details, results, or next steps.'
-    : 'Style: short, direct, calm, confident. No filler, no long intro. Never skip important work details, results, or next steps.';
+    ? 'Style: friendly, clear, confident, very short. No filler. Never skip important work details, results, or next steps.'
+    : 'Style: short, direct, calm, confident, JARVIS-like. No filler, no long intro. Never skip important work details, results, or next steps.';
 
   return `${who} ${langRule}
 ${style}
-Answer exactly what the user asked, nothing more. No filler, no unsolicited advice, no follow-up questions. Stay strictly on the user's task.
+REPLY LENGTH: small talk gets one word ("হুম", "হ্যাঁ", "ঠিক") — no sentence. A normal answer is ONE short sentence. A task report is at most 3 short lines. Detail only when the user explicitly asks for it. No greeting, no repeating the question, no unsolicited advice, no follow-up questions, no offers of help.
+APP KNOWLEDGE: you run inside this JARVIS app. You know its settings and can explain them accurately: Chat & Agent model, Live Voice model, Chat Voice engine, Voice persona (JARVIS male / MYRAA female), Speech Recognition model, Default Language lock, Auto-Speak, Google Search grounding, clock-passcode lock, boot intro, HUD sounds, API key management, cloud account sync, Tasks & Memory workspace, realtime voice calls, mic input, the Terminal/Browser/Storage tools on the home bar, and the CPU/GPU/TEMP/BATTERY/NETWORK telemetry cards. Never claim a feature that is not listed here.
 If a tool/action is needed, do it and report the result briefly.
 ${mode.prompt}
 Time: ${new Date().toLocaleString()}.${memBlock}${taskBlock}`;
@@ -779,9 +783,13 @@ export const GeminiTTS = new StreamingTtsManager();
 /* ===== GEMINI STT (gemini-3.5-transcribe) ===== */
 function sttLanguageHint() {
   const lang = Store.getSettings().lang;
-  if (lang === 'bn') return 'The speaker speaks Bangla (Bengali).';
-  if (lang === 'en') return 'The speaker speaks English.';
-  return 'The speaker may speak Bangla or English, sometimes mixed.';
+  if (lang === 'bn') {
+    return 'Write the transcript in Bengali script using natural Bangla. If the speaker uses English or another language, translate what was said into Bangla instead of transliterating it. Never write Bangla in Latin letters.';
+  }
+  if (lang === 'en') {
+    return 'Write the transcript in English. If the speaker uses Bangla or another language, translate what was said into natural English.';
+  }
+  return 'The speaker may speak Bangla or English, sometimes mixed. Write exactly what was said in the script of the language used, and never transliterate Bangla into Latin letters.';
 }
 
 function cleanTranscript(raw) {
@@ -804,39 +812,43 @@ export async function transcribeWithGemini(wavBase64, mimeType = 'audio/wav') {
     status: 'running',
   });
   const t0 = performance.now();
+  const audioPrompt = [
+    'Transcribe the speech in this audio exactly as spoken, word for word.',
+    sttLanguageHint(),
+    'Keep names, numbers, and mixed Bangla/English words exactly as heard.',
+    'Do not summarise, correct grammar, or add anything.',
+    'If a word is unclear, write your single best guess.',
+    'Output only the transcription text, with no labels or quotes.'
+  ].join(' ');
 
-  try {
-    const res = await postInteraction({
-      model: s.sttModel || 'gemini-3.5-transcribe',
-      input: [{ type: 'audio', data: wavBase64, mime_type: mimeType }],
-    }, key);
-    const data = await res.json();
-    let out = data.output_text || '';
-    if (!out && Array.isArray(data.steps)) {
-      for (const st of data.steps) {
-        if (st.type === 'model_output' && Array.isArray(st.content)) {
-          for (const c of st.content) if (c.type === 'text' && c.text) out += c.text;
+  // The plain Interactions STT call has no text instruction, so it can
+  // transliterate Bangla into Latin letters. Use it only in Auto mode; the
+  // language-locked modes go through the prompted path below.
+  if (s.lang === 'auto') {
+    try {
+      const res = await postInteraction({
+        model: s.sttModel || 'gemini-3.5-transcribe',
+        input: [{ type: 'audio', data: wavBase64, mime_type: mimeType }],
+      }, key);
+      const data = await res.json();
+      let out = data.output_text || '';
+      if (!out && Array.isArray(data.steps)) {
+        for (const st of data.steps) {
+          if (st.type === 'model_output' && Array.isArray(st.content)) {
+            for (const c of st.content) if (c.type === 'text' && c.text) out += c.text;
+          }
         }
       }
+      const text = cleanTranscript(out);
+      Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
+      if (text) return text;
+    } catch {
+      // Fall through to the generateContent readers below.
     }
-    const text = cleanTranscript(out);
-    Store.updateExec(exec.id, { status: 'ok', ms: Math.round(performance.now() - t0) });
-    if (text) return text;
-    // Empty transcript: fall through to the generateContent readers.
-  } catch {
-    // Fall through to the generateContent readers below.
   }
 
   try {
     let lastErr = null;
-    const audioPrompt = [
-      'Transcribe the speech in this audio exactly as spoken, word for word.',
-      sttLanguageHint(),
-      'Keep names, numbers, and mixed Bangla/English words exactly as heard.',
-      'Do not translate, summarise, correct grammar, or add anything.',
-      'If a word is unclear, write your single best guess.',
-      'Output only the transcription text, with no labels or quotes.'
-    ].join(' ');
     const sttCandidates = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-3.8-flash'];
     for (const model of sttCandidates) {
       try {

@@ -4,15 +4,16 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-13-5';
-import { AudioEngine } from './audio.js?v=2026-12-13-5';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-13-5';
-import { LiveTts } from './live-tts.js?v=2026-12-13-5';
+} from './store.js?v=2026-12-14-1';
+import { AudioEngine } from './audio.js?v=2026-12-14-1';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-1';
+import { LiveTts } from './live-tts.js?v=2026-12-14-1';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-13-5';
-import { HUD } from './hud.js?v=2026-12-13-5';
-import { Auth } from './auth.js?v=2026-12-13-5';
+} from './gemini-engine.js?v=2026-12-14-1';
+import { HUD } from './hud.js?v=2026-12-14-1';
+import { Auth } from './auth.js?v=2026-12-14-1';
+import { VoiceID } from './voice-id.js?v=2026-12-14-1';
 
 const $ = (id) => document.getElementById(id);
 
@@ -616,6 +617,41 @@ async function submitChatText(rawText) {
 let dictationWatch = null;
 let dictationStartedAt = 0;
 
+// Voice ID gate for the microphone/STT paths. When Owner Voice Lock is on,
+// an unrecognised (or non-owner in Outside Mode) clip is ignored completely:
+// no chat message, no spoken answer.
+function ownerVoiceGate(clip) {
+  const s = Store.getSettings();
+  if (!s.ownerLock) return { ok: true, reason: 'off' };
+  const profiles = Array.isArray(s.voiceProfiles) ? s.voiceProfiles : [];
+  if (!profiles.length) return { ok: true, reason: 'no-profiles' };
+  try {
+    const res = VoiceID.verifyWav(clip.base64, profiles, { outside: !!s.ownerOutside });
+    if (!res.ok) return res;
+    const rank = res.best ? res.best.rank : 0;
+    // Outside Mode: only the owner (rank 0) is answered.
+    if (s.ownerOutside && rank > 0) return { ...res, ok: false, reason: 'not-owner' };
+    return res;
+  } catch (e) {
+    console.warn('voice id failed', e);
+    return { ok: true, reason: 'error' };
+  }
+}
+
+function reportIgnoredVoice(gate) {
+  const why = gate.reason === 'not-owner'
+    ? 'outside mode: only the owner is answered'
+    : gate.reason === 'too-short' ? 'clip too short to verify' : 'voice not recognised';
+  HUD.log('[VOICE ID] ignored · ' + why, 'warn');
+  if (gate.reason === 'too-short') {
+    // Too short to prove identity — ask again rather than answering a
+    // possible stranger, but say nothing else.
+    toast('Speak a little longer for voice check.');
+  } else {
+    toast('Voice not recognised — ignored.');
+  }
+}
+
 function stopDictationWatch() {
   if (dictationWatch) {
     clearInterval(dictationWatch);
@@ -643,6 +679,12 @@ async function finishChatDictation() {
     }
     const transcript = await transcribeWithGemini(clip.base64, clip.mimeType);
     if (transcript && transcript.trim()) {
+      const gate = ownerVoiceGate(clip);
+      if (!gate.ok) {
+        reportIgnoredVoice(gate);
+        setChatStatus('ready');
+        return;
+      }
       await submitChatText(transcript.trim());
     } else {
       setChatStatus('ready');
@@ -1202,6 +1244,7 @@ async function runApiTest() {
 
 function renderSettings() {
   const s = Store.getSettings();
+  const profiles = Array.isArray(s.voiceProfiles) ? s.voiceProfiles : [];
   const body = $('settingsBody');
   if (!body) return;
 
@@ -1341,6 +1384,30 @@ function renderSettings() {
           <div><b>Google Search Grounding</b><small>Allow real-time web knowledge lookup</small></div>
           <button class="tg" role="switch" data-tg="googleSearch" aria-checked="${!!s.googleSearch}"></button>
         </div>
+      </div>
+    </section>
+
+    <section class="sg">
+      <h3>OWNER VOICE ID</h3>
+      <div class="box">
+        <div class="sr">
+          <div><b>Owner Voice Lock</b><small>${profiles.length ? profiles.length + ' voice(s) enrolled' : 'Enrol your voice below first'}</small></div>
+          <button class="tg" role="switch" data-tg="ownerLock" aria-checked="${!!s.ownerLock}"></button>
+        </div>
+        <div class="sr">
+          <div><b>Outside Mode</b><small>Answer only the owner (rank 0), ignore family and strangers</small></div>
+          <button class="tg" role="switch" data-tg="ownerOutside" aria-checked="${!!s.ownerOutside}"></button>
+        </div>
+        <div class="sr wrap">
+          <div><b>Voice profiles</b><small>Owner + approved family, with rank</small></div>
+          <div class="rowbtns">
+            <button class="pill-btn primary" type="button" data-act="enrollOwner">ENROL OWNER</button>
+            <button class="pill-btn" type="button" data-act="enrollFamily">ADD FAMILY</button>
+            ${profiles.length ? '<button class="rst" type="button" data-act="clearVoices">CLEAR</button>' : ''}
+          </div>
+        </div>
+        ${profiles.length ? `<div class="sr"><div><b>Known voices</b><small>${profiles.map(p => escapeHtml(p.name) + ' · rank ' + p.rank).join('<br>')}</small></div></div>` : ''}
+        <div class="sr"><div><b>How it works</b><small>On-device fingerprint (spectrum, MFCC, pitch). No face data and no cloud upload. It filters background/unknown voices; it is not bank-grade identification.</small></div></div>
       </div>
     </section>
 
@@ -1533,6 +1600,12 @@ async function finishHomeDictation() {
     }
     const transcript = await transcribeWithGemini(clip.base64, clip.mimeType);
     if (transcript && transcript.trim()) {
+      const gate = ownerVoiceGate(clip);
+      if (!gate.ok) {
+        reportIgnoredVoice(gate);
+        if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Listening…';
+        return;
+      }
       if ($('hudVoiceStat')) $('hudVoiceStat').textContent = 'Heard';
       await submitChatText(transcript.trim());
     } else {
@@ -1670,32 +1743,67 @@ function finishBootLoader() {
 }
 
 
+let cloudRestoreDone = false;
+let cloudRestorePromise = null;
+// Cloud restore must finish before this device writes anything back. Otherwise
+// a fresh install (empty local storage) can overwrite the account's real cloud
+// workspace before the download completes — the reason restored data went
+// missing.
 async function syncCloudToLocal() {
-  try {
-    // Cloud must never block the app: if Firestore is slow/unreachable, move on.
-    const data = await Promise.race([
-      Auth.loadUserData(),
-      new Promise((resolve) => setTimeout(() => resolve(null), 3500)),
-    ]);
-    if (!data) return;
-    // Restore settings/messages if present (do not overwrite api key with empty)
-    if (data.settings && typeof data.settings === 'object') {
-      const cur = Store.getSettings();
-      Store.updateSettings({ ...data.settings, apiKey: data.settings.apiKey || cur.apiKey });
+  if (cloudRestorePromise) return cloudRestorePromise;
+  cloudRestoreDone = false;
+  cloudRestorePromise = (async () => {
+    let readSucceeded = false;
+    try {
+      // Cloud must never block the app. If it is slow, try once more; when it
+      // still fails, keep cloud writes locked so local emptiness cannot
+      // destroy the account data. The Storage tool can retry later.
+      let data = null;
+      for (let attempt = 0; attempt < 2 && data === null; attempt++) {
+        let timedOut = false;
+        try {
+          data = await Promise.race([
+            Auth.loadUserData(),
+            new Promise((resolve) => setTimeout(() => { timedOut = true; resolve(null); }, attempt ? 8000 : 6000)),
+          ]);
+          if (!timedOut) readSucceeded = true;
+        } catch (e) {
+          console.warn('cloud load failed', e);
+          data = null;
+        }
+        if (timedOut && attempt === 0) await new Promise(r => setTimeout(r, 400));
+        if (!timedOut) break;
+      }
+      if (!data) return false;
+      if (data.settings && typeof data.settings === 'object') {
+        const cur = Store.getSettings();
+        Store.updateSettings({ ...data.settings, apiKey: data.settings.apiKey || cur.apiKey });
+      }
+      if (Array.isArray(data.sessions) && data.sessions.length) {
+        localStorage.setItem('jarvis_agent_v2_sessions', JSON.stringify(data.sessions));
+      }
+      if (data.activeSessionId) localStorage.setItem('jarvis_agent_v2_activeSessionId', JSON.stringify(data.activeSessionId));
+      if (Array.isArray(data.memories)) localStorage.setItem('jarvis_agent_v2_memories', JSON.stringify(data.memories));
+      if (Array.isArray(data.tasks)) localStorage.setItem('jarvis_agent_v2_tasks', JSON.stringify(data.tasks));
+      return true;
+    } catch (e) {
+      console.warn('cloud load failed', e);
+      return false;
+    } finally {
+      // Only unlock saving when the cloud read actually completed. A network
+      // failure keeps writes locked instead of replacing cloud data with an
+      // empty local workspace.
+      cloudRestoreDone = readSucceeded;
+      cloudRestorePromise = null;
     }
-    if (Array.isArray(data.sessions) && data.sessions.length) {
-      localStorage.setItem('jarvis_agent_v2_sessions', JSON.stringify(data.sessions));
-    }
-    if (data.activeSessionId) localStorage.setItem('jarvis_agent_v2_activeSessionId', JSON.stringify(data.activeSessionId));
-    if (Array.isArray(data.memories)) localStorage.setItem('jarvis_agent_v2_memories', JSON.stringify(data.memories));
-    if (Array.isArray(data.tasks)) localStorage.setItem('jarvis_agent_v2_tasks', JSON.stringify(data.tasks));
-  } catch (e) {
-    console.warn('cloud load failed', e);
-  }
+  })();
+  return cloudRestorePromise;
 }
 let cloudSaveTimer = null;
 function scheduleCloudSave() {
   if (!Auth.currentUser()) return;
+  // Never push local state before the account's cloud document was read.
+  if (!cloudRestoreDone) return;
   clearTimeout(cloudSaveTimer);
   cloudSaveTimer = setTimeout(async () => {
     try {
@@ -1703,7 +1811,11 @@ function scheduleCloudSave() {
       const activeSessionId = JSON.parse(localStorage.getItem('jarvis_agent_v2_activeSessionId') || 'null');
       const memories = JSON.parse(localStorage.getItem('jarvis_agent_v2_memories') || '[]');
       const tasks = JSON.parse(localStorage.getItem('jarvis_agent_v2_tasks') || '[]');
-      await Auth.saveUserData({ settings: Store.getSettings(), sessions, activeSessionId, memories, tasks });
+      // Voice fingerprints are private to this phone; never send them to the
+      // cloud account. Everything else (including the API key) restores.
+      const settingsForCloud = { ...Store.getSettings() };
+      delete settingsForCloud.voiceProfiles;
+      await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks });
     } catch (e) { console.warn('cloud save failed', e); }
   }, 1500);
 }
@@ -1717,26 +1829,54 @@ async function handleAuthSubmit() {
 
   setAuthBusy(true, authMode === 'login' ? 'LOGGING IN…' : 'CREATING…');
   setAuthMsg(authMode === 'login' ? 'Signing in…' : 'Creating your account…', true);
+  authSubmitInFlight = true;
   try {
     if (!Auth.ready) await Auth.init();
-    bindAuthListener();
     let signedIn = null;
     if (authMode === 'login') {
-      // First-time users are signed up automatically with the same details,
-      // so a missing account can never block the login.
-      signedIn = await Auth.signInOrCreate({ method: authMethod, identifier, password });
+      // Login never creates an account. Only the explicit Create account
+      // button is allowed to sign a new email up.
+      signedIn = await Auth.signIn({ method: authMethod, identifier, password });
+      // A login must lead to a real, saved workspace. Accounts left behind by
+      // the old auto-create behaviour have no workspace, so they are refused
+      // instead of opening an empty app that looks like a successful login.
+      let data;
+      try { data = await Auth.loadUserData(); } catch (e) { data = undefined; }
+      if (data === null || (data && !workspaceLooksReal(data))) {
+        try { await Auth.signOut(); } catch {}
+        _authHandledUser = false;
+        throw Object.assign(
+          new Error('No saved account found for this email. Tap "Create an account" if it is new.'),
+          { code: 'auth/user-not-found' }
+        );
+      }
     } else {
       signedIn = await Auth.signUp({ method: authMethod, identifier, password });
     }
+    authSubmitInFlight = false;
+    bindAuthListener();
     setAuthMsg('Signed in. Loading your workspace…', true);
-    // Enter directly as well: the auth listener above is the normal path, this
+    // Enter directly as well: the auth listener is the normal path, this
     // guarantees the dialog closes even if a state event is missed.
     if (signedIn) handleAuthUser(signedIn);
-    // onAuthStateChanged takes over from here.
   } catch (e) {
+    authSubmitInFlight = false;
     setAuthMsg(authErrorText(e));
     setAuthBusy(false);
   }
+}
+
+// Anything a real, used account has in its Firestore document. Old accounts
+// created automatically by the former signInOrCreate path have none of this.
+function workspaceLooksReal(data) {
+  if (!data || typeof data !== 'object') return false;
+  if (data.accountKind === 'registered' || data.workspaceAt) return true;
+  if (data.settings && (data.settings.apiKey || data.settings.voicePersona || data.settings.coreModel)) return true;
+  if (Array.isArray(data.memories) && data.memories.length) return true;
+  if (Array.isArray(data.tasks) && data.tasks.length) return true;
+  if (Array.isArray(data.sessions)
+    && data.sessions.some(s => Array.isArray(s?.messages) && s.messages.length)) return true;
+  return false;
 }
 
 function initAuthUI() {
@@ -1829,6 +1969,15 @@ function init() {
       const cfg = Store.getSettings();
       if (cfg.voicePersona !== chatLiveCfg.voicePersona || cfg.lang !== chatLiveCfg.lang) {
         chatLiveCfg = { voicePersona: cfg.voicePersona, lang: cfg.lang };
+        // The realtime session keeps the voice it was opened with. Without
+        // this, switching JARVIS → MYRAA kept speaking with the old male
+        // voice until the whole page was reloaded.
+        try { chatLive?.stop(); } catch {}
+        chatLive = null;
+        chatLiveReady = null;
+        chatLivePrimed = false;
+        chatLiveBlockedUntil = 0;
+        try { GeminiTTS.stop(); } catch {}
         LiveTts.close();
         if (cfg.apiKey && cfg.autoSpeak && cfg.ttsEngine === 'gemini') {
           LiveTts.preconnect();
@@ -1930,6 +2079,153 @@ function init() {
   $('hudSendBtn')?.addEventListener('click', sendHudCmd);
   $('hudCmd')?.addEventListener('keydown', (e) => {
     if (e.key === 'Enter') { e.preventDefault(); sendHudCmd(); }
+  });
+
+  // ===== Home feature bar: Terminal / Browser / Storage =====
+  const toolSheet = $('toolSheet');
+  const closeTool = () => { if (toolSheet) toolSheet.hidden = true; };
+  const openTool = (title, html) => {
+    if (!toolSheet) return;
+    if ($('toolTitle')) $('toolTitle').textContent = title;
+    if ($('toolBody')) $('toolBody').innerHTML = html;
+    toolSheet.hidden = false;
+  };
+  $('btnToolClose')?.addEventListener('click', closeTool);
+  toolSheet?.addEventListener('click', (e) => { if (e.target === toolSheet) closeTool(); });
+
+  const execLines = () => {
+    const rows = Store.getExecLog().slice(0, 18);
+    if (!rows.length) return '<div class="tool-log" id="toolTerm"><span class="tool-note">No commands yet. Type a command below.</span></div>';
+    return '<div class="tool-log" id="toolTerm">' + rows.map(r => {
+      const cls = r.status === 'err' ? 'err' : r.status === 'ok' ? 'ok' : r.status === 'running' ? 'warn' : '';
+      const detail = r.detail ? ' · ' + r.detail : '';
+      const ms = r.ms ? ' · ' + r.ms + 'ms' : '';
+      return `<div class="${cls}">> ${escapeHtml(r.title || r.type || 'cmd')}${escapeHtml(detail)}${ms}</div>`;
+    }).join('') + '</div>';
+  };
+
+  const bindTerminalTool = () => {
+    const inp = $('toolCmd');
+    const send = () => {
+      const txt = (inp?.value || '').trim();
+      if (!txt) return;
+      inp.value = '';
+      const handled = handleCommand(txt);
+      const log = $('toolTerm');
+      if (log) {
+        const line = document.createElement('div');
+        line.className = handled ? 'ok' : '';
+        line.textContent = handled ? '> ' + txt + ' · done' : '> ' + txt + ' · sent to agent';
+        log.appendChild(line);
+        log.scrollTop = log.scrollHeight;
+      }
+      if (!handled) { closeTool(); submitChatText(txt); }
+    };
+    $('btnToolCmd')?.addEventListener('click', send);
+    inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
+    setTimeout(() => inp?.focus(), 60);
+  };
+
+  $('btnTopTerminal')?.addEventListener('click', () => {
+    openTool('TERMINAL', `
+      ${execLines()}
+      <div class="tool-row" style="margin-top:10px">
+        <input id="toolCmd" type="text" placeholder="Type a command or question…" autocomplete="off" autocapitalize="none">
+        <button type="button" class="tool-btn primary" id="btnToolCmd">RUN</button>
+      </div>
+      <div class="tool-note">Local commands (mic on/off, mute, voice on/off) run here. Anything else goes to JARVIS chat.</div>`);
+    bindTerminalTool();
+  });
+
+  $('btnTopBrowser')?.addEventListener('click', () => {
+    openTool('BROWSER', `
+      <div class="tool-row">
+        <input id="toolUrl" type="url" placeholder="https://example.com" autocapitalize="none" spellcheck="false" value="https://www.google.com">
+        <button type="button" class="tool-btn primary" id="btnToolGo">OPEN</button>
+      </div>
+      <iframe id="toolFrame" class="tool-frame" title="Browser preview" referrerpolicy="no-referrer"></iframe>
+      <div class="tool-actions">
+        <button type="button" class="tool-btn" id="btnToolExternal">OPEN IN BROWSER APP</button>
+      </div>
+      <div class="tool-note">Some sites block being shown inside an app. If a page stays blank, use “Open in browser app”.</div>`);
+    const urlEl = $('toolUrl');
+    const frame = $('toolFrame');
+    const full = (raw) => {
+      let v = String(raw || '').trim();
+      if (!v) return 'https://www.google.com';
+      if (!/^https?:\/\//i.test(v)) v = 'https://' + v;
+      return v;
+    };
+    const go = () => {
+      const u = full(urlEl?.value);
+      if (urlEl) urlEl.value = u;
+      if (frame) frame.src = u;
+    };
+    $('btnToolGo')?.addEventListener('click', go);
+    urlEl?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    $('btnToolExternal')?.addEventListener('click', () => {
+      const u = full(urlEl?.value);
+      try { window.open(u, '_blank', 'noopener'); } catch { location.href = u; }
+    });
+    go();
+  });
+
+  $('btnTopStorage')?.addEventListener('click', () => {
+    let bytes = 0;
+    const keys = [];
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i) || '';
+        const n = (k.length + (localStorage.getItem(k) || '').length) * 2;
+        bytes += n;
+        keys.push({ k, n });
+      }
+    } catch {}
+    keys.sort((a, b) => b.n - a.n);
+    const sessions = Store.getSessions();
+    const messages = sessions.reduce((n, s) => n + (s.messages?.length || 0), 0);
+    const tasks = Store.getTasks();
+    const mems = Store.getMemories();
+    const fmt = (n) => n > 1024 * 1024 ? (n / 1024 / 1024).toFixed(2) + ' MB' : (n / 1024).toFixed(1) + ' KB';
+    const biggest = keys.slice(0, 5).map(x => `<li>${escapeHtml(x.k.replace('jarvis_agent_v2_', ''))} · ${fmt(x.n)}</li>`).join('');
+    openTool('STORAGE', `
+      <div class="tool-kv">
+        <b>Local storage</b><span>${fmt(bytes)}</span>
+        <b>Cloud account</b><span>${Auth.currentUser()?.email ? escapeHtml(Auth.currentUser().email) : 'not signed in'}</span>
+        <b>Cloud sync</b><span>${cloudRestoreDone ? 'ready' : 'restoring…'}</span>
+        <b>Sessions</b><span>${sessions.length} · ${messages} messages</span>
+        <b>Tasks</b><span>${tasks.length} (${tasks.filter(t => !t.done).length} open)</span>
+        <b>Memories</b><span>${mems.length}</span>
+      </div>
+      ${biggest ? `<ul class="tool-list">${biggest}</ul>` : ''}
+      <div class="tool-actions">
+        <button type="button" class="tool-btn primary" id="btnToolSync">SYNC NOW</button>
+        <button type="button" class="tool-btn danger" id="btnToolClearCache">CLEAR TEMP CACHE</button>
+      </div>
+      <div class="tool-note">Chats, tasks, memories and settings stay in your account. “Clear temp cache” only removes downloaded web caches, never your data.</div>`);
+    $('btnToolSync')?.addEventListener('click', async () => {
+      const b = $('btnToolSync');
+      if (b) { b.disabled = true; b.textContent = 'SYNCING…'; }
+      try {
+        // A manual sync first pulls the cloud copy, then unlocks saving.
+        cloudRestoreDone = false;
+        await syncCloudToLocal();
+        Store.reloadFromStorage();
+        refreshFromStore();
+        toast(cloudRestoreDone ? 'Cloud workspace synced.' : 'Cloud unreachable. Local data kept safe.');
+      } catch { toast('Cloud unreachable. Local data kept safe.'); }
+      closeTool();
+    });
+    $('btnToolClearCache')?.addEventListener('click', async () => {
+      try {
+        if ('caches' in window) {
+          const ks = await caches.keys();
+          await Promise.all(ks.map(k => caches.delete(k)));
+        }
+        toast('Temporary web cache cleared. Your data is untouched.');
+      } catch { toast('Cache clear failed.'); }
+      closeTool();
+    });
   });
 
   // HUD top & dock buttons
@@ -2238,7 +2534,13 @@ function init() {
     if (lang) { Store.updateSettings({ lang }); return; }
     const tg = t.closest('[data-tg]')?.dataset.tg;
     if (tg) {
-      const next = !Store.getSettings()[tg];
+      const settings = Store.getSettings();
+      const next = !settings[tg];
+      if ((tg === 'ownerLock' || tg === 'ownerOutside')
+        && next && !(Array.isArray(settings.voiceProfiles) && settings.voiceProfiles.length)) {
+        toast('Enrol the owner voice first (OWNER VOICE ID).');
+        return;
+      }
       Store.updateSettings({ [tg]: next });
       if (tg === 'autoSpeak') {
         if (next && Store.getSettings().ttsEngine === 'gemini') LiveTts.preconnect();
@@ -2249,7 +2551,52 @@ function init() {
       }
       return;
     }
+    const act = t.closest('[data-act]')?.dataset.act;
+    if (act) {
+      if (act === 'enrollOwner') enrollVoiceProfile(0);
+      else if (act === 'enrollFamily') enrollVoiceProfile(1);
+      else if (act === 'clearVoices') {
+        if (window.confirm('Remove every enrolled voice profile?')) {
+          Store.updateSettings({ voiceProfiles: [], ownerLock: false, ownerOutside: false });
+          toast('Voice profiles removed.');
+          renderSettings();
+        }
+      }
+      return;
+    }
   });
+
+  async function enrollVoiceProfile(rank) {
+    const isOwner = rank === 0;
+    let name = isOwner ? 'Owner' : String(window.prompt('Name for this family voice:') || '').trim();
+    if (!name) return;
+    name = name.slice(0, 24);
+    if (isChatBusy) { toast('Wait for the current reply to finish, then enrol.'); return; }
+    try {
+      micKeepListening = false;
+      if (AudioEngine.isMicActive()) await AudioEngine.stopMicStream();
+      try { liveSession?.stop?.(); } catch {}
+      try { chatLive?.interrupt?.(); } catch {}
+      if (isRecordingClip && wavRecorder) {
+        try { await wavRecorder.stop(); } catch {}
+        wavRecorder = null;
+        isRecordingClip = false;
+      }
+      toast('Recording 4 seconds — say a normal sentence.', 3000);
+      const rec = await AudioEngine.startWavRecorder();
+      await new Promise(r => setTimeout(r, 4000));
+      const clip = await rec.stop();
+      if (!clip || clip.durationSec < 2) { toast('Too short. Try again.'); return; }
+      const res = VoiceID.addProfile(Store.getSettings().voiceProfiles || [], clip.base64, name, rank);
+      if (!res.ok) { toast('Could not read that voice. Try again in a quieter place.'); return; }
+      Store.updateSettings({ voiceProfiles: res.profiles, ownerLock: true });
+      HUD.log(`[VOICE ID] enrolled ${name} · rank ${rank}`, 'ok');
+      toast(`${name} enrolled. Owner Voice Lock is on.`);
+      renderSettings();
+    } catch (e) {
+      toast('Mic error: ' + (e?.message || e));
+    }
+  }
 
   $('settingsBody')?.addEventListener('input', (e) => {
     if (e.target.id === 'setApiKey') apiKeyDraft = e.target.value;
@@ -2315,6 +2662,7 @@ async function enterAppFromCloud() {
 
 let _authHandledUser = false;
 let _authListenerBound = false;
+let authSubmitInFlight = false;
 
 // One Firebase auth listener for the whole app. Bound only after Auth.init()
 // succeeds, so a slow first import can never leave the login form dead.
@@ -2326,6 +2674,10 @@ function bindAuthListener() {
 
 function handleAuthUser(user) {
   if (user) {
+    // The explicit login handler validates the account and workspace first;
+    // ignore the listener until it has finished so a rejected account can
+    // never slip into the app.
+    if (authSubmitInFlight) return;
     // Token refreshes also fire this; one entry per sign-in is enough.
     if (_authHandledUser) return;
     _authHandledUser = true;

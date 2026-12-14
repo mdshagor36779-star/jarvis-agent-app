@@ -58,7 +58,7 @@ jobs:
       - name: Add Android platform
         run: npx cap add android
 
-      - name: Configure Android permissions and JarvisNative bridge
+      - name: Configure Android permissions, native bridge and background service
         run: |
           MANIFEST="android/app/src/main/AndroidManifest.xml"
           node -e '
@@ -68,7 +68,10 @@ jobs:
               "android.permission.INTERNET",
               "android.permission.RECORD_AUDIO",
               "android.permission.MODIFY_AUDIO_SETTINGS",
-              "android.permission.POST_NOTIFICATIONS"
+              "android.permission.POST_NOTIFICATIONS",
+              "android.permission.FOREGROUND_SERVICE",
+              "android.permission.FOREGROUND_SERVICE_MICROPHONE",
+              "android.permission.WAKE_LOCK"
             ];
             const additions = perms
               .filter(p => !xml.includes(p))
@@ -76,19 +79,80 @@ jobs:
               .join("\n");
             if (additions) {
               xml = xml.replace("<application", additions + "\n\n    <application");
-              fs.writeFileSync(process.argv[1], xml);
             }
+            if (!xml.includes("JarvisForegroundService")) {
+              xml = xml.replace("</application>",
+                `    <service
+        android:name=".JarvisForegroundService"
+        android:exported="false"
+        android:foregroundServiceType="microphone" />
+    </application>`);
+            }
+            fs.writeFileSync(process.argv[1], xml);
           ' "$MANIFEST"
 
           mkdir -p android/app/src/main/java/com/jarvis/agent
           cp android-native/JarvisNative.java android/app/src/main/java/com/jarvis/agent/JarvisNative.java
 
+          cat << 'EOF' > android/app/src/main/java/com/jarvis/agent/JarvisForegroundService.java
+          package com.jarvis.agent;
+
+          import android.app.Notification;
+          import android.app.NotificationChannel;
+          import android.app.NotificationManager;
+          import android.app.Service;
+          import android.content.Intent;
+          import android.os.Build;
+          import android.os.IBinder;
+
+          /** Keeps JARVIS alive (and the mic open) while another app is used. */
+          public class JarvisForegroundService extends Service {
+              private static final String CHANNEL = "jarvis_voice";
+
+              @Override
+              public void onCreate() {
+                  super.onCreate();
+                  try {
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                          NotificationChannel ch = new NotificationChannel(
+                              CHANNEL, "JARVIS voice", NotificationManager.IMPORTANCE_LOW);
+                          NotificationManager nm = getSystemService(NotificationManager.class);
+                          if (nm != null) nm.createNotificationChannel(ch);
+                      }
+                      Notification.Builder b = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                          ? new Notification.Builder(this, CHANNEL)
+                          : new Notification.Builder(this);
+                      b.setContentTitle("JARVIS is active")
+                       .setContentText("Voice and background listening stay ready")
+                       .setSmallIcon(android.R.drawable.ic_btn_speak_now)
+                       .setOngoing(true);
+                      startForeground(101, b.build());
+                  } catch (Exception ignored) {
+                      // If the OS refuses the foreground notification, the
+                      // service still does no harm.
+                  }
+              }
+
+              @Override
+              public int onStartCommand(Intent intent, int flags, int startId) {
+                  return START_STICKY;
+              }
+
+              @Override
+              public IBinder onBind(Intent intent) { return null; }
+          }
+          EOF
+
           cat << 'EOF' > android/app/src/main/java/com/jarvis/agent/MainActivity.java
           package com.jarvis.agent;
 
           import android.Manifest;
+          import android.content.Intent;
           import android.content.pm.PackageManager;
+          import android.os.Build;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
           import androidx.core.app.ActivityCompat;
           import androidx.core.content.ContextCompat;
           import com.getcapacitor.BridgeActivity;
@@ -99,11 +163,8 @@ jobs:
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
-                  if (getBridge() != null && getBridge().getWebView() != null) {
-                      getBridge().getWebView().addJavascriptInterface(
-                          new JarvisNative(this), "JarvisNative"
-                      );
-                  }
+                  attachNativeBridge();
+                  startKeepAlive();
                   if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
                           != PackageManager.PERMISSION_GRANTED) {
                       ActivityCompat.requestPermissions(
@@ -112,6 +173,49 @@ jobs:
                           REQ_RECORD_AUDIO
                       );
                   }
+              }
+
+              /** The bridge can be created a moment after onCreate. Retry until
+               *  the WebView exists, then expose real CPU/GPU/temperature. */
+              private void attachNativeBridge() {
+                  try {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          getBridge().getWebView().addJavascriptInterface(
+                              new JarvisNative(this), "JarvisNative");
+                          return;
+                      }
+                  } catch (Exception ignored) { }
+                  new Handler(Looper.getMainLooper()).postDelayed(this::attachNativeBridge, 150);
+              }
+
+              private void startKeepAlive() {
+                  try {
+                      Intent i = new Intent(this, JarvisForegroundService.class);
+                      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) startForegroundService(i);
+                      else startService(i);
+                  } catch (Exception ignored) { }
+              }
+
+              @Override
+              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                  if (requestCode == REQ_RECORD_AUDIO
+                          && grantResults.length > 0
+                          && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                      startKeepAlive();
+                  }
+              }
+
+              @Override
+              public void onResume() {
+                  super.onResume();
+                  attachNativeBridge();
+              }
+
+              @Override
+              public void onPause() {
+                  // Keep the WebView running so a live call and background
+                  // listening do not stop when the user opens another app.
               }
           }
           EOF

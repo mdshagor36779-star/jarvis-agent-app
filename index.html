@@ -5,11 +5,11 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#02060d">
   <title>JARVIS · AI Agent</title>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-13-5">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-1">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap">
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-13-5">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-13-5">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-13-5">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-1">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-1">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-1">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -180,32 +180,28 @@
 
   <!-- ===== 3. MAIN HUD DASHBOARD ===== -->
   <main class="app">
-    <header class="hud-header">
-      <div class="hud-left">
-        <button type="button" class="icon-btn" id="btnOpenChat" aria-label="Open Chat">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
-            <path d="M4 5h16v11H9l-5 4z"/><path d="M8 9.5h8M8 12.5h5"/>
-          </svg>
+    <header class="hud-topbar box">
+      <button type="button" class="tb-end" id="btnOpenChat" aria-label="Open Chat">CHAT</button>
+      <div class="tb-icons" aria-label="Home tools">
+        <button type="button" class="tb-ico" id="btnTopTerminal" aria-label="Terminal" title="Terminal">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><path d="m7 9 3 3-3 3M13 15h4"/></svg>
         </button>
-        <button type="button" class="icon-btn" id="btnOpenDrawerHud" aria-label="Sessions, Tasks & Memory">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round">
-            <path d="M4 7h16M4 12h16M4 17h10"/>
-          </svg>
+        <button type="button" class="tb-ico" id="btnTopBrowser" aria-label="Browser" title="Browser">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c2.5 2.6 3.8 5.7 3.8 9S14.5 18.4 12 21c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3Z"/></svg>
         </button>
-      </div>
-      <div class="hud-title">
-        <h1>JARVIS</h1>
-        <div class="sub">AI VOICE &amp; AGENT OS</div>
-      </div>
-      <div class="hud-right">
-        <button type="button" class="icon-btn" id="btnOpenSettings" aria-label="Settings">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
-            <circle cx="12" cy="12" r="3"/>
-            <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3h0a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5h0a1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8v0a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"/>
-          </svg>
+        <button type="button" class="tb-ico" id="btnTopStorage" aria-label="Storage" title="Storage">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></svg>
+        </button>
+        <button type="button" class="tb-ico" id="btnOpenDrawerHud" aria-label="Sessions, Tasks and Memory" title="Tasks &amp; Memory">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h10"/></svg>
         </button>
       </div>
+      <button type="button" class="tb-end" id="btnOpenSettings" aria-label="Settings">SETTINGS</button>
     </header>
+    <div class="hud-brandline">
+      <h1>JARVIS</h1>
+      <span>AI VOICE &amp; AGENT OS</span>
+    </div>
 
     <section class="row1">
       <div class="box sys">
@@ -308,6 +304,19 @@
       </button>
     </nav>
   </main>
+
+  <!-- ===== 3b. HOME TOOL SHEET (TERMINAL / BROWSER / STORAGE) ===== -->
+  <div id="toolSheet" class="tool-sheet" hidden>
+    <div class="tool-card box" role="dialog" aria-modal="true" aria-labelledby="toolTitle">
+      <header class="tool-hdr">
+        <h3 id="toolTitle">TOOL</h3>
+        <button type="button" class="icon-btn" id="btnToolClose" aria-label="Close">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M18 6L6 18M6 6l12 12"/></svg>
+        </button>
+      </header>
+      <div class="tool-body" id="toolBody"></div>
+    </div>
+  </div>
 
   <!-- ===== 4. CHAT & AUTONOMOUS AGENT VIEW ===== -->
   <section id="chatView" class="screen-pane" aria-hidden="true" aria-label="Agent Chat">
@@ -415,7 +424,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-13-5';
+      var BUILD = '2026-12-14-1';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -437,6 +446,6 @@
       } catch (e) {}
     })();
   </script>
-  <script type="module" src="./js/app.js?v=2026-12-13-5"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-1"></script>
 </body>
 </html>

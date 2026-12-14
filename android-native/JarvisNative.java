@@ -7,6 +7,7 @@ import android.os.BatteryManager;
 import android.webkit.JavascriptInterface;
 
 import java.io.BufferedReader;
+import java.io.File;
 import java.io.FileReader;
 import java.util.Locale;
 
@@ -14,18 +15,14 @@ import java.util.Locale;
  * Real device telemetry for the Android APK.
  *
  * The web HUD calls window.JarvisNative.read() and receives JSON:
- *   {"cpuLoad": 12.4, "gpuLoad": 8.0, "tempC": 38.2}
+ *   {"cpuLoad": 12.4, "gpuLoad": 8.0, "tempC": 38.2, "tempSource": "battery"}
  * Any value that cannot be read on the device is returned as null.
  *
  * Install (after `npx cap add android`), in
  * android/app/src/main/java/com/jarvis/agent/MainActivity.java:
  *
- *   @Override
- *   public void onCreate(Bundle savedInstanceState) {
- *     super.onCreate(savedInstanceState);
- *     getBridge().getWebView().addJavascriptInterface(
- *         new JarvisNative(this), "JarvisNative");
- *   }
+ *   getBridge().getWebView().addJavascriptInterface(
+ *       new JarvisNative(this), "JarvisNative");
  */
 public class JarvisNative {
     private final Context ctx;
@@ -40,10 +37,20 @@ public class JarvisNative {
     public String read() {
         double cpu = cpuLoad();
         Double gpu = gpuLoad();
-        Double temp = temperatureC();
+        String[] temp = temperatureC();
         return String.format(Locale.US,
-                "{\"cpuLoad\":%s,\"gpuLoad\":%s,\"tempC\":%s}",
-                num(cpu), num(gpu), num(temp));
+                "{\"cpuLoad\":%s,\"gpuLoad\":%s,\"tempC\":%s,\"tempSource\":\"%s\"}",
+                num(cpu), num(gpu), num(temp == null ? null : parseOrNull(temp[0])), temp == null ? "" : temp[1]);
+    }
+
+    /** Alias kept for older web bundles that used getTelemetry(). */
+    @JavascriptInterface
+    public String getTelemetry() {
+        return read();
+    }
+
+    private static Double parseOrNull(String s) {
+        try { return Double.parseDouble(s); } catch (Exception e) { return null; }
     }
 
     private static String num(Double v) {
@@ -112,37 +119,66 @@ public class JarvisNative {
         return null;
     }
 
-    /** Device temperature: SoC thermal zone when readable, else battery. */
-    private Double temperatureC() {
-        Double soc = null;
-        String[] zones = {
-                "/sys/class/thermal/thermal_zone0/temp",
-                "/sys/class/thermal/thermal_zone1/temp",
-                "/sys/class/thermal/thermal_zone2/temp",
-                "/sys/class/thermal/thermal_zone3/temp",
-                "/sys/devices/virtual/thermal/thermal_zone0/temp"
-        };
-        for (String path : zones) {
-            try (BufferedReader r = new BufferedReader(new FileReader(path))) {
-                String text = r.readLine();
-                if (text == null) continue;
-                double v = Double.parseDouble(text.trim());
-                double c = v > 1000 ? v / 1000.0 : v;
-                if (c > -20 && c < 120) {
-                    soc = c;
-                    break;
+    /** Reads a temperature in Celsius from a sysfs file, or null. */
+    private static Double readTempFile(String path) {
+        try (BufferedReader r = new BufferedReader(new FileReader(path))) {
+            String text = r.readLine();
+            if (text == null) return null;
+            double v = Double.parseDouble(text.trim());
+            // Most kernels report millidegrees; a few report tenths or degrees.
+            double c;
+            if (Math.abs(v) > 1000) c = v / 1000.0;
+            else if (Math.abs(v) > 200) c = v / 10.0;
+            else c = v;
+            if (c > -20 && c < 125) return c;
+            return null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * Device temperature: the hottest readable thermal zone, then the battery
+     * sensor. The battery sensor is available on virtually every phone and is
+     * the fallback when SELinux hides /sys/class/thermal from apps.
+     */
+    private String[] temperatureC() {
+        double best = -1000;
+        String source = "";
+        File dir = new File("/sys/class/thermal");
+        File[] zones = dir.listFiles();
+        if (zones != null) {
+            for (File zone : zones) {
+                String name = zone.getName();
+                if (!name.startsWith("thermal_zone")) continue;
+                File f = new File(zone, "temp");
+                if (!f.canRead()) continue;
+                Double c = readTempFile(f.getAbsolutePath());
+                if (c != null && c > best && c < 100) {
+                    best = c;
+                    source = "thermal";
                 }
-            } catch (Exception ignored) {
-                // Permission denied on many devices; fall back to battery.
             }
         }
-        if (soc != null) return soc;
+        if (best > -1000) return new String[]{ String.format(Locale.US, "%.1f", best), source };
+
+        String[] batteryTempFiles = {
+                "/sys/class/power_supply/battery/temp",
+                "/sys/class/power_supply/battery/batt_temp",
+                "/sys/class/power_supply/bms/temp"
+        };
+        for (String path : batteryTempFiles) {
+            Double c = readTempFile(path);
+            if (c != null) return new String[]{ String.format(Locale.US, "%.1f", c), "battery-sysfs" };
+        }
 
         try {
             Intent bat = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             if (bat != null) {
                 int tenths = bat.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Integer.MIN_VALUE);
-                if (tenths != Integer.MIN_VALUE) return tenths / 10.0;
+                if (tenths != Integer.MIN_VALUE && tenths > -200 && tenths < 1250) {
+                    return new String[]{ String.format(Locale.US, "%.1f", tenths / 10.0), "battery" };
+                }
             }
         } catch (Exception ignored) {
             // No battery temperature either.

@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-13-5';
+import { Store } from './store.js?v=2026-12-14-1';
 
 export const HUD = {
   initLayoutScaling() {
@@ -475,7 +475,7 @@ export const HUD = {
 
     const avg = (arr) => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : 0;
 
-    const paintTemp = (tempC, browser) => {
+    const paintTemp = (tempC, browser, source) => {
       if (tempC == null) {
         if ($('tf')) $('tf').style.width = '0%';
         if ($('tk')) $('tk').style.left = '0%';
@@ -483,7 +483,7 @@ export const HUD = {
           $('tv').textContent = browser ? 'N/A' : '--°C';
           $('tv').title = browser
             ? 'Browsers cannot read the device temperature sensor. The Android app shows the real value.'
-            : 'Temperature sensor unavailable on this device.';
+            : 'No readable temperature sensor on this device.';
         }
         return;
       }
@@ -494,7 +494,7 @@ export const HUD = {
       if ($('tf')) { $('tf').style.width = (p * 100) + '%'; $('tf').style.background = c; }
       if ($('tv')) {
         $('tv').textContent = tempC.toFixed(1) + '°C';
-        $('tv').title = 'Live device temperature';
+        $('tv').title = 'Live device temperature' + (source ? ' · ' + source : '');
       }
     };
 
@@ -507,7 +507,7 @@ export const HUD = {
         if (Number.isFinite(gpu)) setRow('gpuv', 'gpub', `${clampPct(gpu)}%`, gpu);
         else setRow('gpuv', 'gpub', 'N/A', 0);
         const temp = native.tempC == null ? null : Number(native.tempC);
-        paintTemp(Number.isFinite(temp) ? temp : null, false);
+        paintTemp(Number.isFinite(temp) ? temp : null, false, native.tempSource || '');
         return;
       }
 

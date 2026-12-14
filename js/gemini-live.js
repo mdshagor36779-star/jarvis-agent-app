@@ -5,10 +5,10 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-13-5';
-import { AudioEngine } from './audio.js?v=2026-12-13-5';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-13-5';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-13-5';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-14-1';
+import { AudioEngine } from './audio.js?v=2026-12-14-1';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-14-1';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-14-1';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SETUP_TIMEOUT_MS = 18000;
@@ -107,27 +107,27 @@ function buildLiveInstruction() {
   const s = Store.getSettings();
   const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
   const langRule = s.lang === 'en'
-    ? 'LANGUAGE RULE: Speak only clear English. Never answer in Bangla.'
+    ? 'LANGUAGE LOCK: speak only clear English, even if the user speaks Bangla. Never answer in Bangla.'
     : s.lang === 'auto'
-      ? 'LANGUAGE RULE: Match the language of the user\'s last sentence, and never mix two languages inside one sentence.'
-      : 'LANGUAGE RULE: Speak only clear, natural Bangla (bn-IN). Never switch to English or mix English words into a Bangla sentence unless the user explicitly asks you to speak English. Reply to English words in Bangla too.';
+      ? 'LANGUAGE RULE: match the language of the user\'s last sentence, and never mix two languages inside one sentence.'
+      : 'LANGUAGE LOCK: speak only clear, natural Bangla (bn-IN), even if the user speaks English. Never switch to English and never mix English words into a Bangla sentence.';
 
   const mems = Store.getMemories();
   const memBlock = mems.length
     ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
     : '';
 
-  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Answer only what was asked: one short sentence first, then detail only if the user asks. No greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule}\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
+  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Reply length: small talk gets one word; a normal answer is ONE short sentence. Detail only when the user asks. No greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule}\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS male / MYRAA female), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools, and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
 }
 
 function buildChatInstruction() {
   const s = Store.getSettings();
   const mode = AGENT_MODES[s.agentMode] || AGENT_MODES.assistant;
   const langRule = s.lang === 'en'
-    ? 'LANGUAGE RULE: Answer in clear English. Never answer in Bangla.'
+    ? 'LANGUAGE LOCK: answer only in clear English, even if the user writes Bangla. Never answer in Bangla.'
     : s.lang === 'auto'
-      ? 'LANGUAGE RULE: Answer in the same language as the user\'s message. Never mix two languages in one sentence.'
-      : 'LANGUAGE RULE: Answer in clear, natural Bangla (bn-IN). If the user writes fully in English, answer in English; otherwise answer in Bangla. Never mix languages in one sentence.';
+      ? 'LANGUAGE RULE: answer in the same language as the user\'s message. Never mix two languages in one sentence.'
+      : 'LANGUAGE LOCK: answer only in clear, natural Bangla (Bengali script), even if the user writes English. Never answer in English and never write Bangla in Latin letters.';
 
   const mems = Store.getMemories();
   const memBlock = mems.length
@@ -135,8 +135,9 @@ function buildChatInstruction() {
     : '';
 
   return `${mode.prompt}
-You are replying to a typed chat message. Give the direct answer first, in 1-3 short sentences unless the user asks for detail. No greeting, no filler, no repeating the question, no extra suggestions, no offers of help. Never invent facts; if you are unsure, say so plainly. Stay strictly on the user's task.
+You are replying to a typed chat message. Reply length: small talk gets one word; a normal answer is ONE short sentence; a task report is at most 3 short lines. Detail only when the user explicitly asks. No greeting, no filler, no repeating the question, no extra suggestions, no offers of help. Never invent facts; if you are unsure, say so plainly. Stay strictly on the user's task.
 The reply is spoken aloud at the same time, so write clean, natural sentences (no markdown tables, no code blocks in normal answers).
+APP KNOWLEDGE: you run inside this JARVIS app and know its settings and tools (models, JARVIS/MYRAA voice, language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage, telemetry cards). Explain them accurately and briefly; never claim a feature that is not real.
 ${langRule}
 Current local time: ${new Date().toString()}.${memBlock}`;
 }
