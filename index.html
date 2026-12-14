@@ -6,21 +6,28 @@
   <meta name="theme-color" content="#02060d">
   <title>JARVIS · AI Agent</title>
   <style>
-    html,body{background:#031321;color:#8fe6ff;margin:0;padding:0;min-height:100vh;font-family:monospace}
-    #authHost[hidden],#lockHost[hidden]{display:none!important}
-    #introHost{position:fixed;inset:0;z-index:1000;background:radial-gradient(circle at 50% 42%,#063049 0,#031321 38%,#02060d 75%)}
-    #boot{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:4vh 6vw;background:radial-gradient(circle at 50% 42%,#063049 0,#031321 38%,#02060d 75%)}
-    #boot .mid{display:flex;flex-direction:column;align-items:center}
-    #boot .rx{width:170px;height:170px}
-    #boot h1{margin:12px 0 4px;letter-spacing:.35em;color:#d6f6ff}
+    *{box-sizing:border-box;margin:0}
+    html,body{background:#02060d;color:#8fe6ff;height:100%;overflow:hidden;font-family:'Share Tech Mono',ui-monospace,Menlo,monospace}
+    #authHost[hidden],#lockHost[hidden],[hidden]{display:none!important}
     html.intro main.app{visibility:hidden}
+    #introHost{position:fixed;inset:0;z-index:1000}
+    #boot{position:fixed;inset:0;height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:space-between;padding:3vh 6vw;background:radial-gradient(circle at 50% 42%,#063049 0,#031321 38%,#02060d 75%);overflow:hidden}
+    #boot .top-label{font-size:clamp(11px,3.3vw,14px);letter-spacing:.45em;color:#0a7fb0}
+    #boot .mid{display:flex;flex-direction:column;align-items:center;gap:2.4vh;width:100%}
+    #boot .rx{width:min(80vw,34vh);height:auto}
+    #boot h1{font-weight:500;font-size:min(13vw,7vh);letter-spacing:.28em;margin-right:-.28em;color:#19c8ff}
+    #boot .sub{font-size:clamp(11px,3.2vw,14px);letter-spacing:.42em;color:#0a7fb0}
+    #boot .bot{width:min(84vw,420px);display:flex;flex-direction:column;gap:1.5vh;align-items:center}
+    #boot .boot-lines{width:100%;font-size:clamp(12px,min(3.8vw,2.1vh),15px);line-height:1.85;color:#0a7fb0}
+    #boot .boot-lines div{display:flex;justify-content:space-between;opacity:0}
+    #boot .pg{width:100%;height:3px;background:#0b3a52;border-radius:2px;overflow:hidden}
   </style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-8">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-9">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-8">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-8">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-8">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-9">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-9">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-9">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -441,23 +448,15 @@
     <div class="drive-card box" role="dialog" aria-modal="true" aria-label="Link Google Drive">
       <div class="drive-card-h">
         <div class="drive-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
-        <h3>Connect Google Drive Server</h3>
-        <p>Link your real Google Drive account to turn it into your JARVIS cloud storage server. Your existing Drive files will be organized, and JARVIS will create dedicated <b>Projects</b>, <b>Models (2D/3D)</b>, <b>App Data</b>, <b>Documents</b>, and <b>Media</b> folders.</p>
-      </div>
-      <div class="drive-steps">
-        <div class="dstep"><span>1</span> Tap <b>Open Browser</b> to open Google Drive sign-in</div>
-        <div class="dstep"><span>2</span> Choose your Google Drive account and grant Drive access</div>
-        <div class="dstep"><span>3</span> Return here — your 15 GB+ Drive storage server activates automatically</div>
+        <h3>Connect Google Drive</h3>
+        <p>Sign in via browser to link your Google Drive account as JARVIS storage.</p>
       </div>
       <details class="drive-adv" id="driveAdv">
-        <summary>Google OAuth Client Setup (one-time)</summary>
-        <label class="field-label">Google OAuth Client ID</label>
+        <summary>Google OAuth Client ID</summary>
         <input id="driveClientId" class="text-input" type="text" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false">
-        <p class="field-hint">Enable <b>Google Drive API</b> in Google Cloud Console → Credentials → Create OAuth Client ID (<b>Web application</b> or <b>Desktop</b>) and add this exact Redirect URI:</p>
-        <p class="field-hint" id="driveRedirectUri" style="word-break:break-all;color:#bfefff"></p>
+        <p class="field-hint" id="driveRedirectUri" style="word-break:break-all;color:#bfefff;margin-top:6px"></p>
         <div class="tool-actions" style="margin-top:8px">
           <button type="button" class="tool-btn" data-fm="drive-copy-uri">COPY URI</button>
-          <button type="button" class="tool-btn" data-fm="drive-open-console">CLOUD CONSOLE</button>
           <button type="button" class="tool-btn primary" data-fm="drive-save-id">SAVE ID</button>
         </div>
       </details>
@@ -471,7 +470,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-8';
+      var BUILD = '2026-12-14-9';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -494,6 +493,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = window.JARVIS_DRIVE_CLIENT_ID || "";</script>
-  <script type="module" src="./js/app.js?v=2026-12-14-8"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-9"></script>
 </body>
 </html>

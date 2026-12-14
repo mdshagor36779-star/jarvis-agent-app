@@ -4,18 +4,18 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-8';
-import { AudioEngine } from './audio.js?v=2026-12-14-8';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-8';
-import { LiveTts } from './live-tts.js?v=2026-12-14-8';
+} from './store.js?v=2026-12-14-9';
+import { AudioEngine } from './audio.js?v=2026-12-14-9';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-9';
+import { LiveTts } from './live-tts.js?v=2026-12-14-9';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-8';
-import { HUD } from './hud.js?v=2026-12-14-8';
-import { Auth } from './auth.js?v=2026-12-14-8';
-import { VoiceID } from './voice-id.js?v=2026-12-14-8';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-8';
-import { Drive } from './drive.js?v=2026-12-14-8';
+} from './gemini-engine.js?v=2026-12-14-9';
+import { HUD } from './hud.js?v=2026-12-14-9';
+import { Auth } from './auth.js?v=2026-12-14-9';
+import { VoiceID } from './voice-id.js?v=2026-12-14-9';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-9';
+import { Drive } from './drive.js?v=2026-12-14-9';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2046,13 +2046,6 @@ function init() {
   HUD.initLayoutScaling();
   HUD.initRain($('rainCanvas'));
   HUD.initTelemetry();
-  HUD.initBootAndLock(() => {
-    HUD.log('CORE ONLINE · ' + Store.getSettings().coreModel.toUpperCase(), 'ok');
-    HUD.log('VOICE ENGINE · ' + Store.getSettings().liveModel.toUpperCase(), 'ok');
-    if (!Store.getSettings().apiKey) {
-      HUD.log('TAP GEAR ICON TO ADD GEMINI API KEY', 'warn');
-    }
-  });
 
   renderModes();
   renderExecLog();
@@ -2060,7 +2053,16 @@ function init() {
   updateChatHeaderControls();
   updateTasksBadge();
   renderSettings();
+  renderDrawer();
   setChatStatus(Store.getSettings().apiKey ? 'ready' : 'unavailable');
+
+  HUD.initBootAndLock(() => {
+    HUD.log('CORE ONLINE · ' + Store.getSettings().coreModel.toUpperCase(), 'ok');
+    HUD.log('VOICE ENGINE · ' + Store.getSettings().liveModel.toUpperCase(), 'ok');
+    if (!Store.getSettings().apiKey) {
+      HUD.log('TAP GEAR ICON TO ADD GEMINI API KEY', 'warn');
+    }
+  });
 
   // Pre-warm LiveTts WebSocket only when Gemini voice engine is chosen.
   setTimeout(() => {
@@ -2342,9 +2344,32 @@ function init() {
   const nativeStorage = () => (window.JarvisNative && typeof window.JarvisNative.listDir === 'function')
     ? window.JarvisNative : null;
 
-  const fileIcon = (dir) => dir
-    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>'
-    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
+  const fileIcon = (dir, name = '') => {
+    if (dir) {
+      return {
+        cls: 'dir',
+        html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+      };
+    }
+    const ext = (String(name).split('.').pop() || '').toUpperCase();
+    if (/^(APK)$/.test(ext)) return { cls: 'apk', html: 'APK' };
+    if (/^(ZIP|RAR|7Z|TAR|GZ)$/.test(ext)) return { cls: 'zip', html: ext };
+    if (/^(PNG|JPG|JPEG|WEBP|GIF|SVG)$/.test(ext)) return { cls: 'img', html: 'IMG' };
+    if (/^(PDF|DOC|DOCX|TXT|MD|JSON|JS|HTML|CSS)$/.test(ext)) return { cls: 'doc', html: ext.slice(0, 4) };
+    return {
+      cls: '',
+      html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>',
+    };
+  };
+
+  const renderFmRow = (attrs, dir, name, meta, arrow = '›') => {
+    const ic = fileIcon(dir, name);
+    return `<div class="fm-item" ${attrs}>
+      <span class="fm-ico ${ic.cls}">${ic.html}</span>
+      <span class="fm-name"><b>${escapeHtml(name)}</b><span>${meta}</span></span>
+      <span class="fm-arrow">${arrow}</span>
+    </div>`;
+  };
 
   const fmDate = (ts) => {
     if (!ts) return '';
@@ -2366,18 +2391,18 @@ function init() {
       return renderDrivePanel();
     }
     const entries = fm.driveFiles || [];
-    const rows = entries.length ? entries.map(f => `
-      <div class="fm-item" data-fm-drive="${escapeHtml(f.id)}" data-fm-drive-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}" data-fm-mime="${escapeHtml(f.mimeType || '')}">
-        <span class="fm-ico">${fileIcon(f.dir)}</span>
-        <span class="fm-name"><b>${escapeHtml(f.name)}</b><span>${f.dir ? 'Folder' : formatBytes(f.size)}${f.updatedAt ? ' · ' + fmDate(f.updatedAt) : ''}</span></span>
-        <span class="fm-arrow">${f.dir ? '›' : '⇩'}</span>
-      </div>`).join('') : fmEmpty('This folder is empty. Upload files or tap ORGANIZE DRIVE.');
+    const rows = entries.length ? entries.map(f => renderFmRow(
+      `data-fm-drive="${escapeHtml(f.id)}" data-fm-drive-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}" data-fm-mime="${escapeHtml(f.mimeType || '')}"`,
+      f.dir,
+      f.name,
+      `${f.dir ? 'Folder' : formatBytes(f.size)}${f.updatedAt ? ' · ' + fmDate(f.updatedAt) : ''}`,
+      f.dir ? '›' : '⇩'
+    )).join('') : fmEmpty('Empty folder');
     return `
       <div class="fm-search-row">
-        <input id="fmDriveSearch" type="search" placeholder="Search Drive files…" value="${escapeHtml(fm.driveQuery || '')}">
+        <input id="fmDriveSearch" type="search" placeholder="Search files…" value="${escapeHtml(fm.driveQuery || '')}">
         <button type="button" class="tool-btn" data-fm="drive-search">SEARCH</button>
       </div>
-      ${chips}
       <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / </span><span data-fm-drive-root="1">JARVIS STORAGE</span>${fm.drivePath.map((p,i)=>`<span> / </span><span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
       <div class="fm-list">${rows}</div>
       ${fm.preview ? `
@@ -2386,13 +2411,13 @@ function init() {
           <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
           <button type="button" class="tool-btn primary" data-fm="preview-save">SAVE TO DRIVE</button>
         </div>
-        <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n… (preview cut)' : ''}</pre>` : ''}
+        <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>` : ''}
       <div class="fm-drive">
         <div class="tool-actions">
-          <button type="button" class="tool-btn primary" data-fm="drive-organize">ORGANIZE DRIVE</button>
-          <button type="button" class="tool-btn" data-fm="drive-sync">SYNC APP DATA</button>
+          <button type="button" class="tool-btn primary" data-fm="drive-organize">ORGANIZE</button>
+          <button type="button" class="tool-btn" data-fm="drive-sync">SYNC</button>
           <button type="button" class="tool-btn" data-fm="drive-refresh">REFRESH</button>
-          <button type="button" class="tool-btn" data-fm="drive-disconnect">DISCONNECT</button>
+          <button type="button" class="tool-btn" data-fm="drive-disconnect">LOG OUT</button>
         </div>
       </div>`;
   };
@@ -2405,10 +2430,8 @@ function init() {
         <div class="fm-link-hero">
           <div class="fm-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
           <h3>LOGIN YOUR GOOGLE DRIVE</h3>
-          <p>Connect your real Google Drive account. JARVIS will use your Drive as cloud storage for Projects, Models, App Data and all files.</p>
+          <p>Sign in with your Google account to connect Drive storage.</p>
           <button type="button" class="fm-link-btn" data-fm="drive-open">SIGN IN / SIGN UP</button>
-          <div class="tool-note" style="text-align:center;margin-top:10px">Uses your real Google account · no fake connection</div>
-          <div class="tool-note" style="text-align:center;margin-top:10px">Secure Google sign-in · no password stored in this app</div>
         </div>`;
     }
     const list = fm.showingDrive
@@ -2443,11 +2466,11 @@ function init() {
           <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage</span></div>
           <div class="fm-link-hero">
             <div class="fm-link-icon" style="color:#7dffbf;background:rgba(70,200,140,.14)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 17h4"/></svg></div>
-            <h3>MOBILE STORAGE ACCESS</h3>
-            <p>Allow JARVIS to access your phone storage (Download, Android, Documents, DCIM, and all folders). Files stay private on your phone unless you upload them to JARVIS Storage.</p>
-            <button type="button" class="fm-link-btn" data-fm="mobile-permission">ALLOW FILE PERMISSION</button>
+            <h3>MOBILE STORAGE</h3>
+            <p>Allow file permission to view your phone folders.</p>
+            <button type="button" class="fm-link-btn" data-fm="mobile-permission">ALLOW PERMISSION</button>
             <div class="tool-actions" style="margin-top:10px">
-              <button type="button" class="tool-btn" data-fm="mobile-refresh">CHECK ACCESS</button>
+              <button type="button" class="tool-btn" data-fm="mobile-refresh">REFRESH</button>
             </div>
           </div>`;
       }
@@ -2455,7 +2478,7 @@ function init() {
       try { data = JSON.parse(nat.listDir(fm.mobilePath || '')); } catch { data = null; }
       if (!data || !data.ok) {
         return `<div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> / Mobile Storage</span></div>
-          <div class="fm-empty">Could not open this folder.<br>${escapeHtml(data?.error || 'Permission denied.')}</div>
+          <div class="fm-empty">${escapeHtml(data?.error || 'Could not open folder.')}</div>
           <div class="tool-actions"><button type="button" class="tool-btn" data-fm="mobile-up">‹ UP</button><button type="button" class="tool-btn" data-fm="mobile-permission">PERMISSIONS</button></div>`;
       }
       const rootDir = stateInfo?.root || '/storage/emulated/0';
@@ -2467,23 +2490,24 @@ function init() {
         ['DCIM', rootDir + '/DCIM'],
         ['Android', rootDir + '/Android'],
       ];
-      const rows = (data.entries || []).filter(e => !e.name.startsWith('.')).map(e => `
-        <div class="fm-item" data-fm-mobile="${escapeHtml(e.path)}" data-fm-dir="${e.dir ? 1 : 0}" data-fm-size="${e.size || 0}">
-          <span class="fm-ico">${fileIcon(e.dir)}</span>
-          <span class="fm-name"><b>${escapeHtml(e.name)}</b><span>${e.dir ? 'Folder' : formatBytes(e.size)}${e.mtime ? ' · ' + fmDate(e.mtime) : ''}</span></span>
-          <span class="fm-arrow">${e.dir ? '›' : '👁'}</span>
-        </div>`).join('');
+      const rows = (data.entries || []).filter(e => !e.name.startsWith('.')).map(e => renderFmRow(
+        `data-fm-mobile="${escapeHtml(e.path)}" data-fm-dir="${e.dir ? 1 : 0}" data-fm-size="${e.size || 0}"`,
+        e.dir,
+        e.name,
+        `${e.dir ? 'Folder' : formatBytes(e.size)}${e.mtime ? ' · ' + fmDate(e.mtime) : ''}`,
+        e.dir ? '›' : '👁'
+      )).join('');
       return `
         <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
         <div class="fm-path"><span data-fm-pick-root="1">‹ STORAGE</span><span> · </span><span data-fm-mobile-up="1">‹ UP</span><span> · </span><span>${escapeHtml(fm.mobilePath || data.path || '/')}</span></div>
-        <div class="fm-list">${rows || fmEmpty('This folder is empty.')}</div>
+        <div class="fm-list">${rows || fmEmpty('Empty folder')}</div>
         ${fm.preview ? `
           <div class="tool-row" style="margin-top:12px">
             <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
             <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
-            <button type="button" class="tool-btn primary" data-fm="preview-upload-drive">UPLOAD TO DRIVE</button>
+            <button type="button" class="tool-btn primary" data-fm="preview-upload-drive">UPLOAD</button>
           </div>
-          ${fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n… (preview cut)' : ''}</pre>` : `<div class="tool-note">Binary file ready (${formatBytes(fm.preview.size || 0)}). Tap UPLOAD TO DRIVE to store on Google Drive.</div>`}` : ''}`;
+          ${fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>` : `<div class="tool-note">${formatBytes(fm.preview.size || 0)}</div>`}` : ''}`;
     }
     // Browser fallback: a folder picker gives access without native APIs.
     return `
@@ -2547,19 +2571,15 @@ function init() {
       fm.path = '/';
       fm.mobilePath = '';
       openTool('STORAGE', `<div class="fm-root">
-        <div class="fm-root-hdr">
-          <div class="fm-root-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg></div>
-          <div><h2>STORAGE</h2><p>Choose a storage location</p></div>
-        </div>
         <div class="fm-root-list">
           <button type="button" class="fm-root-card" data-fm-pick="mobile">
             <span class="fm-root-ico mobile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="7" y="3" width="10" height="18" rx="2"/><path d="M10 17h4"/></svg></span>
-            <span class="fm-root-meta"><b>Mobile Storage</b><small>Phone files · Download · Android</small></span>
+            <span class="fm-root-meta"><b>Mobile Storage</b><small>Device files &amp; folders</small></span>
             <span class="fm-root-arr">›</span>
           </button>
           <button type="button" class="fm-root-card" data-fm-pick="jarvis">
             <span class="fm-root-ico drive"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></span>
-            <span class="fm-root-meta"><b>JARVIS Storage</b><small>Google Drive cloud · projects & data</small></span>
+            <span class="fm-root-meta"><b>JARVIS Storage</b><small>Google Drive cloud</small></span>
             <span class="fm-root-arr">›</span>
           </button>
         </div>
@@ -3618,6 +3638,13 @@ function handleAuthUser(user) {
     if (authSubmitInFlight) return;
     restoringSession = false;
     try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
+    if (user.email) {
+      if (user.email.endsWith('@jarvis-user.local')) {
+        rememberIdentifier('phone', user.email.replace(/^p/, '').replace(/@jarvis-user\.local$/, ''));
+      } else {
+        rememberIdentifier('gmail', user.email);
+      }
+    }
     // Token refreshes also fire this; one entry per sign-in is enough.
     if (_authHandledUser) return;
     _authHandledUser = true;
@@ -3641,6 +3668,7 @@ function handleAuthUser(user) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot() {
+  window.__jarvisBootManagedIntro = true;
   try { HUD.initLayoutScaling(); } catch {}
   try { HUD.initRain($('rainCanvas')); } catch {}
   initAuthUI();

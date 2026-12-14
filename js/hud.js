@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-14-8';
+import { Store } from './store.js?v=2026-12-14-9';
 
 export const HUD = {
   initLayoutScaling() {
@@ -19,14 +19,11 @@ export const HUD = {
     let queued = false;
     const measure = () => {
       queued = false;
-      const vv = window.visualViewport;
       const w = window.innerWidth;
-      const h = Math.round(vv ? vv.height : window.innerHeight);
+      const h = window.innerHeight;
       const k = w > h ? 'l' : 'p';
-      maxH[k] = Math.max(maxH[k], h, window.innerHeight);
+      maxH[k] = Math.max(maxH[k], h);
       const root = document.documentElement;
-      // Only update --s and --vh when width or max height grows (never on keyboard slide-up),
-      // preventing full-DOM style recalculations that delay the soft keyboard.
       if (w !== lastW || maxH[k] > lastH) {
         const s = Math.max(0.8, Math.min(1.45, Math.min(w / 360, maxH[k] / H)));
         root.style.setProperty('--s', s.toFixed(3));
@@ -34,7 +31,6 @@ export const HUD = {
         lastW = w;
         lastH = maxH[k];
       }
-      root.style.setProperty('--app-h', h + 'px');
     };
     const fit = () => {
       if (queued) return;
@@ -42,10 +38,6 @@ export const HUD = {
       requestAnimationFrame(measure);
     };
     measure();
-    window.addEventListener('resize', fit);
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', fit);
-    }
     window.addEventListener('orientationchange', () => {
       maxH = { p: 0, l: 0 };
       lastW = 0;
@@ -115,9 +107,11 @@ export const HUD = {
       requestAnimationFrame(frame);
       if (t - last < 50 || document.hidden) return;
       const ae = document.activeElement;
-      // Keep the keyboard / typing path light: no full-screen canvas repaint
-      // while a text field is focused.
       if (ae && (ae.tagName === 'INPUT' || ae.tagName === 'TEXTAREA')) { last = t; return; }
+      const authOpen = document.getElementById('authHost')?.hidden === false;
+      const toolOpen = document.getElementById('toolSheet')?.hidden === false;
+      const paneOpen = !!document.querySelector('.screen-pane.open');
+      if (authOpen || toolOpen || paneOpen) { last = t; return; }
       const dt = Math.min((t - last) / 1000, 0.1);
       last = t;
       ctx.clearRect(0, 0, W, H);
@@ -172,8 +166,8 @@ export const HUD = {
     };
 
     if (!s.introEnabled || !introHost || skipIntro) {
-      if (introHost) introHost.remove();
-      document.documentElement.classList.remove('intro');
+      if (introHost && !window.__jarvisBootManagedIntro) introHost.remove();
+      if (!window.__jarvisBootManagedIntro) document.documentElement.classList.remove('intro');
       startLock();
       return;
     }

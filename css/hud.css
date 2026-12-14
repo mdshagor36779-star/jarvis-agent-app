@@ -321,8 +321,7 @@ main.app {
   width: 100%;
   padding: calc(6px * var(--s, 1)) calc(8px * var(--s, 1));
   border-radius: calc(13px * var(--s, 1));
-  background: linear-gradient(180deg, rgba(5, 26, 40, .97), rgba(3, 15, 25, .97));
-  backdrop-filter: blur(6px);
+  background: linear-gradient(180deg, rgba(5, 26, 40, .98), rgba(3, 15, 25, .98));
 }
 
 .tb-icons {
@@ -552,18 +551,36 @@ main.app {
 .fm-list { display: flex; flex-direction: column; gap: 4px; }
 .fm-item {
   display: grid;
-  grid-template-columns: 32px 1fr auto;
+  grid-template-columns: 38px 1fr auto;
   align-items: center;
-  gap: 8px;
-  padding: calc(8px * var(--s, 1)) calc(9px * var(--s, 1));
-  border: 1px solid transparent;
-  border-bottom-color: #07202f;
-  border-radius: calc(8px * var(--s, 1));
+  gap: 10px;
+  padding: calc(10px * var(--s, 1)) calc(10px * var(--s, 1));
+  border: 1px solid rgba(25, 200, 255, .08);
+  background: rgba(5, 22, 36, .68);
+  border-radius: calc(11px * var(--s, 1));
   cursor: pointer;
+  margin-bottom: 4px;
 }
-.fm-item:active { background: #06324a; border-color: var(--cy2); }
-.fm-ico { display: flex; color: var(--cy2); }
-.fm-ico svg { width: calc(20px * var(--s, 1)); height: calc(20px * var(--s, 1)); }
+.fm-item:active { background: #08334a; border-color: var(--cy); }
+.fm-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: rgba(25, 200, 255, .1);
+  color: var(--cy);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .5px;
+}
+.fm-ico.dir { background: rgba(25, 200, 255, .16); color: #7be6ff; }
+.fm-ico.apk { background: rgba(93, 255, 176, .15); color: #7dffbf; }
+.fm-ico.zip { background: rgba(255, 176, 32, .16); color: #ffd075; }
+.fm-ico.img { background: rgba(160, 120, 255, .16); color: #cbb2ff; }
+.fm-ico.doc { background: rgba(80, 170, 255, .16); color: #9fd2ff; }
+.fm-ico svg { width: 19px; height: 19px; }
 .fm-name { min-width: 0; }
 .fm-name b { display: block; font-weight: 400; color: var(--hi); font-size: calc(12.5px * var(--s, 1)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .fm-name span { color: var(--muted); font-size: calc(10px * var(--s, 1)); }
@@ -663,7 +680,7 @@ main.app {
 .fm-link-btn:active { transform:scale(.99); }
 
 /* Drive connect floating panel */
-.drive-sheet { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(1,8,14,.62); backdrop-filter:blur(6px); -webkit-backdrop-filter:blur(6px); }
+.drive-sheet { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(1,8,14,.84); }
 .drive-sheet[hidden] { display:none !important; }
 .drive-card { width:min(460px,100%); max-height:min(86vh,720px); overflow:auto; padding:20px 18px 18px; border-radius:20px; border:1.5px solid rgba(25,200,255,.32); background:linear-gradient(180deg, rgba(10,34,52,.98), rgba(4,16,28,.99)); box-shadow:0 24px 64px rgba(0,0,0,.6), 0 0 28px rgba(25,200,255,.15); }
 .fm-chips { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; padding:2px 0 8px; }
