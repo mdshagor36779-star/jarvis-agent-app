@@ -47,6 +47,42 @@ the Google Services Gradle plugin. Nothing else in this app needs it.
 If you ever use OAuth popup/redirect login, add `https://localhost` to
 Firebase → Authentication → Settings → Authorized domains.
 
+### Firestore rules for JARVIS STORAGE backups
+
+Project files are backed up in a subcollection so a large vault can never
+break the 1 MB account document. Allow the signed-in user to read and write
+both the account document and that subcollection:
+
+```
+match /users/{uid} {
+  allow read, write: if request.auth != null && request.auth.uid == uid;
+  match /files/{docId} {
+    allow read, write: if request.auth != null && request.auth.uid == uid;
+  }
+}
+```
+
+If the subcollection is blocked, the app still saves everything to the device
+and shows the error only in the console; chats/settings/tasks keep syncing
+normally.
+
+### Google Drive button (JARVIS STORAGE → Link your Google Drive)
+
+Google does not allow an app to ship someone else's OAuth client secret, so
+the app owner creates one free **OAuth Web client ID**:
+
+1. Google Cloud Console → APIs & Services → Enable **Google Drive API**.
+2. Credentials → Create credentials → OAuth client ID → **Web application**.
+3. Authorised JavaScript origins: add every origin the app runs on, e.g.
+   `https://mdshagor36779-star.github.io` and `https://localhost`.
+4. Copy the client ID (ends with `.apps.googleusercontent.com`).
+5. In the app: Storage → JARVIS STORAGE → **LINK YOUR GOOGLE DRIVE** and paste it.
+
+The app requests only `drive.file` (files it creates), never the rest of the
+user's Drive. Google blocks OAuth popups inside some embedded WebViews; if the
+button reports an error in the APK, connect Drive in the browser version once,
+or use the account backup (Firestore) and the manual `.json` export instead.
+
 ## 4. Permissions (mic/voice)
 
 After `npx cap add android`, put these in
@@ -59,7 +95,16 @@ After `npx cap add android`, put these in
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
 <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+<uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+<uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 ```
+
+`MANAGE_EXTERNAL_STORAGE` powers **MOBILE STORAGE** (browse the phone's real
+files). Android 11+ never grants it automatically: the app's Storage screen has
+a **GRANT FILE ACCESS** button that opens the system “All files access” page.
+The manifest also sets `android:requestLegacyExternalStorage="true"` for
+Android 10. Without that permission, JARVIS STORAGE and Google Drive still work
+normally; only the phone file browser is limited.
 
 Android 13+ asks the user for the microphone permission on first use; allow it.
 

@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-2';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-14-3';
 
 let app = null;
 let auth = null;
@@ -116,5 +116,26 @@ export const Auth = {
     const ref = fsMod.doc(db, 'users', auth.currentUser.uid);
     await fsMod.setDoc(ref, { ...patch, workspaceAt: Date.now(), updatedAt: Date.now() }, { merge: true });
     return true;
+  },
+
+  /**
+   * JARVIS STORAGE backup. Kept in its own document so a large vault can
+   * never break the main account save (Firestore rejects documents over
+   * 1 MB). The caller size-checks the payload.
+   */
+  async saveFiles(json) {
+    if (!db || !auth?.currentUser) return false;
+    const { fsMod } = fb;
+    const ref = fsMod.doc(db, 'users', auth.currentUser.uid, 'files', 'vault');
+    await fsMod.setDoc(ref, { json: String(json || ''), updatedAt: Date.now() });
+    return true;
+  },
+
+  async loadFiles() {
+    if (!db || !auth?.currentUser) return null;
+    const { fsMod } = fb;
+    const ref = fsMod.doc(db, 'users', auth.currentUser.uid, 'files', 'vault');
+    const snap = await fsMod.getDoc(ref);
+    return snap.exists() ? (snap.data().json || null) : null;
   }
 };

@@ -4,16 +4,18 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-2';
-import { AudioEngine } from './audio.js?v=2026-12-14-2';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-2';
-import { LiveTts } from './live-tts.js?v=2026-12-14-2';
+} from './store.js?v=2026-12-14-3';
+import { AudioEngine } from './audio.js?v=2026-12-14-3';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-3';
+import { LiveTts } from './live-tts.js?v=2026-12-14-3';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-2';
-import { HUD } from './hud.js?v=2026-12-14-2';
-import { Auth } from './auth.js?v=2026-12-14-2';
-import { VoiceID } from './voice-id.js?v=2026-12-14-2';
+} from './gemini-engine.js?v=2026-12-14-3';
+import { HUD } from './hud.js?v=2026-12-14-3';
+import { Auth } from './auth.js?v=2026-12-14-3';
+import { VoiceID } from './voice-id.js?v=2026-12-14-3';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-3';
+import { Drive } from './drive.js?v=2026-12-14-3';
 
 const $ = (id) => document.getElementById(id);
 
@@ -892,7 +894,7 @@ function startOrbLoop() {
   orbRaf = requestAnimationFrame(tick);
 }
 
-async function startLiveVoiceCall() {
+async function startLiveVoiceCall(silent = false) {
   const s = Store.getSettings();
   if (!s.apiKey) {
     toast('No Gemini API key. Opening Settings…', 5000);
@@ -909,11 +911,11 @@ async function startLiveVoiceCall() {
   }
 
   GeminiTTS.stop();
-  openPane('voiceView');
+  if (!silent) openPane('voiceView');
   if ($('voiceCaptions')) $('voiceCaptions').innerHTML = '';
   if ($('voiceAlert')) { $('voiceAlert').hidden = true; $('voiceAlert').textContent = ''; }
   if ($('voiceModelBadge')) $('voiceModelBadge').textContent = s.liveModel.toUpperCase();
-  if ($('voiceStateLbl')) $('voiceStateLbl').textContent = 'REQUESTING MICROPHONE…';
+  if (!silent && $('voiceStateLbl')) $('voiceStateLbl').textContent = 'REQUESTING MICROPHONE…';
 
   // Start getUserMedia inside the tap gesture. Otherwise the permission
   // sheet never appears while the WebSocket is connecting and the mic looks
@@ -1814,6 +1816,53 @@ async function syncCloudToLocal() {
   return cloudRestorePromise;
 }
 let cloudSaveTimer = null;
+let vaultCloudHash = '';
+let vaultRestoreTried = false;
+
+function vaultHash(text) {
+  let h = 5381;
+  for (let i = 0; i < text.length; i++) h = ((h << 5) + h + text.charCodeAt(i)) | 0;
+  return h + ':' + text.length;
+}
+
+/** Back up JARVIS STORAGE files to the account (separate Firestore doc). */
+async function backUpVaultToCloud() {
+  try {
+    if (!Vault.hasFiles()) return;
+    const json = Vault.exportAll();
+    const size = (typeof Blob !== 'undefined') ? new Blob([json]).size : json.length;
+    // A doc is limited to 1 MB. Bigger vaults go to Google Drive or a manual
+    // export instead of risking the main account data.
+    if (size > 800000) return;
+    const h = vaultHash(json);
+    if (h === vaultCloudHash) return;
+    await Auth.saveFiles(json);
+    vaultCloudHash = h;
+  } catch (e) { console.warn('vault cloud backup failed', e); }
+}
+
+/** After a fresh install / new device, pull the account's project files. */
+async function restoreVaultFromCloud() {
+  if (vaultRestoreTried) return false;
+  vaultRestoreTried = true;
+  if (Vault.hasFiles()) return false;
+  try {
+    const json = await Promise.race([
+      Auth.loadFiles(),
+      new Promise((resolve) => setTimeout(() => resolve(null), 5000)),
+    ]);
+    if (!json) return false;
+    const res = Vault.importAll(json);
+    if (res.ok) {
+      vaultCloudHash = vaultHash(json);
+      try { window.__jarvisRefreshStorage?.(); } catch {}
+    }
+    return res.ok;
+  } catch { return false; }
+}
+
+window.__jarvisVaultChanged = () => { try { scheduleCloudSave(); } catch {} };
+
 function scheduleCloudSave() {
   if (!Auth.currentUser()) return;
   // Never push local state before the account's cloud document was read.
@@ -1830,6 +1879,7 @@ function scheduleCloudSave() {
       const settingsForCloud = { ...Store.getSettings() };
       delete settingsForCloud.voiceProfiles;
       await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks });
+      await backUpVaultToCloud();
     } catch (e) { console.warn('cloud save failed', e); }
   }, 1500);
 }
@@ -1855,7 +1905,15 @@ async function handleAuthSubmit() {
       // the old auto-create behaviour have no workspace, so they are refused
       // instead of opening an empty app that looks like a successful login.
       let data;
-      try { data = await Auth.loadUserData(); } catch (e) { data = undefined; }
+      try {
+        // A slow Firestore read must not freeze the login button. If the
+        // read does not finish in time, the cloud restore continues in the
+        // background after entry.
+        data = await Promise.race([
+          Auth.loadUserData(),
+          new Promise((resolve) => setTimeout(() => resolve(undefined), 3500)),
+        ]);
+      } catch (e) { data = undefined; }
       if (data === null || (data && !workspaceLooksReal(data))) {
         try { await Auth.signOut(); } catch {}
         _authHandledUser = false;
@@ -1993,6 +2051,13 @@ function init() {
         chatLiveBlockedUntil = 0;
         try { GeminiTTS.stop(); } catch {}
         LiveTts.close();
+        // An open realtime call keeps the voice it connected with. Restart it
+        // silently so a new JARVIS/MYRAA choice is heard immediately.
+        if (liveSession) {
+          stopLiveVoiceCall(false)
+            .then(() => setTimeout(() => { if (!liveSession) startLiveVoiceCall(true); }, 200))
+            .catch(() => {});
+        }
         if (cfg.apiKey && cfg.autoSpeak && cfg.ttsEngine === 'gemini') {
           LiveTts.preconnect();
         }
@@ -2095,9 +2160,13 @@ function init() {
     if (e.key === 'Enter') { e.preventDefault(); sendHudCmd(); }
   });
 
-  // ===== Home feature bar: Terminal / Browser / Storage =====
+  // ===== Home feature bar: full-screen Terminal / Browser / Storage =====
   const toolSheet = $('toolSheet');
-  const closeTool = () => { if (toolSheet) toolSheet.hidden = true; };
+  const closeTool = () => {
+    if (!toolSheet) return;
+    toolSheet.hidden = true;
+    if ($('toolBody')) $('toolBody').innerHTML = '';
+  };
   const openTool = (title, html) => {
     if (!toolSheet) return;
     if ($('toolTitle')) $('toolTitle').textContent = title;
@@ -2105,10 +2174,9 @@ function init() {
     toolSheet.hidden = false;
   };
   $('btnToolClose')?.addEventListener('click', closeTool);
-  toolSheet?.addEventListener('click', (e) => { if (e.target === toolSheet) closeTool(); });
 
   const execLines = () => {
-    const rows = Store.getExecLog().slice(0, 18);
+    const rows = Store.getExecLog().slice(0, 30);
     if (!rows.length) return '<div class="tool-log" id="toolTerm"><span class="tool-note">No commands yet. Type a command below.</span></div>';
     return '<div class="tool-log" id="toolTerm">' + rows.map(r => {
       const cls = r.status === 'err' ? 'err' : r.status === 'ok' ? 'ok' : r.status === 'running' ? 'warn' : '';
@@ -2137,7 +2205,7 @@ function init() {
     };
     $('btnToolCmd')?.addEventListener('click', send);
     inp?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); send(); } });
-    setTimeout(() => inp?.focus(), 60);
+    setTimeout(() => inp?.focus(), 80);
   };
 
   $('btnTopTerminal')?.addEventListener('click', () => {
@@ -2157,10 +2225,12 @@ function init() {
         <input id="toolUrl" type="url" placeholder="https://example.com" autocapitalize="none" spellcheck="false" value="https://www.google.com">
         <button type="button" class="tool-btn primary" id="btnToolGo">OPEN</button>
       </div>
-      <iframe id="toolFrame" class="tool-frame" title="Browser preview" referrerpolicy="no-referrer"></iframe>
-      <div class="tool-actions">
+      <div class="tool-actions" style="margin:0 0 9px">
+        <button type="button" class="tool-btn" id="btnToolBack">‹ BACK</button>
+        <button type="button" class="tool-btn" id="btnToolReload">RELOAD</button>
         <button type="button" class="tool-btn" id="btnToolExternal">OPEN IN BROWSER APP</button>
       </div>
+      <iframe id="toolFrame" class="tool-frame" title="Browser preview" referrerpolicy="no-referrer"></iframe>
       <div class="tool-note">Some sites block being shown inside an app. If a page stays blank, use “Open in browser app”.</div>`);
     const urlEl = $('toolUrl');
     const frame = $('toolFrame');
@@ -2177,6 +2247,8 @@ function init() {
     };
     $('btnToolGo')?.addEventListener('click', go);
     urlEl?.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); go(); } });
+    $('btnToolBack')?.addEventListener('click', () => { try { frame.contentWindow.history.back(); } catch { toast('Use the page’s own back button.'); } });
+    $('btnToolReload')?.addEventListener('click', () => { if (frame) frame.src = frame.src; });
     $('btnToolExternal')?.addEventListener('click', () => {
       const u = full(urlEl?.value);
       try { window.open(u, '_blank', 'noopener'); } catch { location.href = u; }
@@ -2184,68 +2256,501 @@ function init() {
     go();
   });
 
-  $('btnTopStorage')?.addEventListener('click', () => {
-    let bytes = 0;
-    const keys = [];
-    try {
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i) || '';
-        const n = (k.length + (localStorage.getItem(k) || '').length) * 2;
-        bytes += n;
-        keys.push({ k, n });
+  // ---------- STORAGE (file manager) ----------
+  const fm = {
+    root: 'jarvis',
+    path: '/',
+    mobilePath: '',
+    mobileGranted: false,
+    mobileIsNative: false,
+    driveFiles: [],
+    showingDrive: false,
+    preview: null,
+  };
+
+  const nativeStorage = () => (window.JarvisNative && typeof window.JarvisNative.listDir === 'function')
+    ? window.JarvisNative : null;
+
+  const fileIcon = (dir) => dir
+    ? '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>'
+    : '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>';
+
+  const fmDate = (ts) => {
+    if (!ts) return '';
+    try { return new Date(ts).toLocaleDateString(); } catch { return ''; }
+  };
+
+  const fmCrumb = (path) => {
+    const parts = String(path || '/').split('/').filter(Boolean);
+    return '<div class="fm-path"><span data-fm-crumb="/">STORAGE</span>' +
+      parts.map((p, i) => `<span> / </span><span data-fm-crumb="/${parts.slice(0, i + 1).join('/')}">${escapeHtml(p)}</span>`).join('') +
+      '</div>';
+  };
+
+  const fmEmpty = (msg) => `<div class="fm-empty">${msg}</div>`;
+
+  const renderJarvisFiles = () => {
+    const entries = Vault.list(fm.path);
+    const u = Vault.usage();
+    const rows = entries.length ? entries.map(e => `
+      <div class="fm-item" data-fm-open="${escapeHtml(e.path)}" data-fm-dir="${e.dir ? 1 : 0}">
+        <span class="fm-ico">${fileIcon(e.dir)}</span>
+        <span class="fm-name"><b>${escapeHtml(e.name)}</b><span>${e.dir ? 'Folder' : formatBytes(e.size)}${e.updatedAt ? ' · ' + fmDate(e.updatedAt) : ''}</span></span>
+        <span class="fm-arrow">${e.dir ? '›' : '·'}</span>
+      </div>`).join('') : fmEmpty('This folder is empty.<br>Create a file, upload from your phone, or let JARVIS save project data here.');
+    return `
+      ${fmCrumb(fm.path)}
+      <div class="fm-list">${rows}</div>
+      <div class="fm-usage">
+        <div class="tool-kv"><b>JARVIS STORAGE</b><span>${formatBytes(u.used)} / ${formatBytes(u.limit)}</span></div>
+        <div class="fm-bar"><i style="width:${u.percent}%"></i></div>
+        <div class="tool-note">${u.files} file(s) · ${u.folders} folder(s). These files stay on this phone unless you link Google Drive.</div>
+      </div>
+      ${fm.preview ? `
+        <div class="tool-row" style="margin-top:12px">
+          <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
+          <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
+          <button type="button" class="tool-btn" data-fm="preview-save">SAVE TO DRIVE</button>
+        </div>
+        <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n… (preview cut)' : ''}</pre>` : ''}
+      ${renderDrivePanel()}`;
+  };
+
+  const renderDrivePanel = () => {
+    const configured = Drive.configured();
+    const connected = Drive.connected();
+    const badge = connected ? '<span class="fm-badge ok">CONNECTED</span>' : configured ? '<span class="fm-badge">NOT CONNECTED</span>' : '<span class="fm-badge">NOT LINKED</span>';
+    const msg = !configured
+      ? 'Link your Google Drive once. Google requires the app owner’s OAuth Web client ID for this (a free one-time setup in Google Cloud Console). After that, every JARVIS file can be mirrored to your Drive.'
+      : connected
+        ? 'Drive is linked. Files here stay on the phone until you sync them to Drive.'
+        : 'Google account not connected yet. Tap CONNECT GOOGLE DRIVE and approve access.';
+    const list = fm.showingDrive
+      ? (fm.driveFiles.length ? fm.driveFiles.map(f => `
+          <div class="fm-item" data-fm-drive="${escapeHtml(f.id)}" data-fm-drive-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}">
+            <span class="fm-ico">${fileIcon(f.dir)}</span>
+            <span class="fm-name"><b>${escapeHtml(f.name)}</b><span>${f.dir ? 'Drive folder' : formatBytes(f.size)}</span></span>
+            <span class="fm-arrow">⇩</span>
+          </div>`).join('') : fmEmpty('No files in JARVIS STORAGE on Drive yet.'))
+      : '';
+    return `
+      <div class="fm-drive">
+        <h4>GOOGLE DRIVE ${badge}</h4>
+        <div class="tool-note">${msg}</div>
+        <div class="tool-actions">
+          ${!configured ? '<button type="button" class="tool-btn primary" data-fm="drive-setup">LINK YOUR GOOGLE DRIVE</button>' : ''}
+          ${configured && !connected ? '<button type="button" class="tool-btn primary" data-fm="drive-connect">CONNECT GOOGLE DRIVE</button>' : ''}
+          ${connected ? '<button type="button" class="tool-btn primary" data-fm="drive-sync">SYNC ALL TO DRIVE</button>' : ''}
+          ${connected ? '<button type="button" class="tool-btn" data-fm="drive-list">' + (fm.showingDrive ? 'HIDE DRIVE FILES' : 'SHOW DRIVE FILES') + '</button>' : ''}
+          ${connected ? '<button type="button" class="tool-btn" data-fm="drive-disconnect">DISCONNECT</button>' : ''}
+          ${configured ? '<button type="button" class="tool-btn" data-fm="drive-forget">CHANGE CLIENT ID</button>' : ''}
+        </div>
+        ${list}
+        <div class="tool-actions" style="border-top:1px solid #0a2a3d;padding-top:10px;margin-top:12px">
+          <button type="button" class="tool-btn" data-fm="export">EXPORT VAULT (.json)</button>
+          <button type="button" class="tool-btn" data-fm="account-sync">SYNC ACCOUNT DATA</button>
+        </div>
+      </div>`;
+  };
+
+  const renderMobile = () => {
+    const nat = nativeStorage();
+    if (nat) {
+      if (!fm.mobileGranted) {
+        return `
+          <div class="fm-empty">
+            <b style="color:var(--hi)">Allow file access</b><br>
+            To browse your phone’s files like a file manager, Android needs “All files access”.<br>
+            Nothing is uploaded; files are only read when you open them.
+          </div>
+          <div class="tool-actions">
+            <button type="button" class="tool-btn primary" data-fm="mobile-permission">GRANT FILE ACCESS</button>
+            <button type="button" class="tool-btn" data-fm="mobile-refresh">CHECK AGAIN</button>
+          </div>`;
       }
-    } catch {}
-    keys.sort((a, b) => b.n - a.n);
-    const sessions = Store.getSessions();
-    const messages = sessions.reduce((n, s) => n + (s.messages?.length || 0), 0);
-    const tasks = Store.getTasks();
-    const mems = Store.getMemories();
-    const fmt = (n) => n > 1024 * 1024 ? (n / 1024 / 1024).toFixed(2) + ' MB' : (n / 1024).toFixed(1) + ' KB';
-    const biggest = keys.slice(0, 5).map(x => `<li>${escapeHtml(x.k.replace('jarvis_agent_v2_', ''))} · ${fmt(x.n)}</li>`).join('');
-    openTool('STORAGE', `
-      <div class="tool-kv">
-        <b>Local storage</b><span>${fmt(bytes)}</span>
-        <b>Cloud account</b><span>${Auth.currentUser()?.email ? escapeHtml(Auth.currentUser().email) : 'not signed in'}</span>
-        <b>Cloud sync</b><span>${cloudRestoreDone ? 'ready' : 'restoring…'}</span>
-        <b>Sessions</b><span>${sessions.length} · ${messages} messages</span>
-        <b>Tasks</b><span>${tasks.length} (${tasks.filter(t => !t.done).length} open)</span>
-        <b>Memories</b><span>${mems.length}</span>
+      let data = null;
+      try { data = JSON.parse(nat.listDir(fm.mobilePath || '')); } catch { data = null; }
+      if (!data || !data.ok) {
+        return `<div class="fm-empty">Could not open this folder.<br>${escapeHtml(data?.error || 'Permission denied.')}</div>
+          <div class="tool-actions"><button type="button" class="tool-btn" data-fm="mobile-up">‹ UP</button></div>`;
+      }
+      fm.mobilePath = data.path || fm.mobilePath;
+      const rows = (data.entries || []).filter(e => !e.name.startsWith('.')).map(e => `
+        <div class="fm-item" data-fm-mobile="${escapeHtml(e.path)}" data-fm-dir="${e.dir ? 1 : 0}">
+          <span class="fm-ico">${fileIcon(e.dir)}</span>
+          <span class="fm-name"><b>${escapeHtml(e.name)}</b><span>${e.dir ? 'Folder' : formatBytes(e.size)}${e.mtime ? ' · ' + fmDate(e.mtime) : ''}</span></span>
+          <span class="fm-arrow">${e.dir ? '›' : '👁'}</span>
+        </div>`).join('');
+      return `
+        <div class="fm-path"><span data-fm-mobile-up="1">‹ UP</span><span> · </span><span>${escapeHtml(fm.mobilePath || data.path || '/')}</span></div>
+        <div class="fm-list">${rows || fmEmpty('This folder is empty.')}</div>
+        ${fm.preview ? `
+          <div class="tool-row" style="margin-top:12px">
+            <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
+            <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
+            <button type="button" class="tool-btn primary" data-fm="preview-import">COPY TO JARVIS STORAGE</button>
+          </div>
+          <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n… (preview cut)' : ''}</pre>` : ''}
+        <div class="tool-note">Read-only view of this phone. Tap a folder to open it, a text file to preview it. Import copies the file into JARVIS STORAGE.</div>`;
+    }
+    // Browser fallback: a folder picker gives access without native APIs.
+    return `
+      <div class="fm-empty">
+        <b style="color:var(--hi)">Mobile storage needs the Android app</b><br>
+        In the browser, choose a folder below and its files will be listed here. Full phone browsing works in the APK.
       </div>
-      ${biggest ? `<ul class="tool-list">${biggest}</ul>` : ''}
+      <input id="fmFolderPick" class="fm-folder-pick" type="file" webkitdirectory multiple>
       <div class="tool-actions">
-        <button type="button" class="tool-btn primary" id="btnToolSync">SYNC NOW</button>
-        <button type="button" class="tool-btn danger" id="btnToolClearCache">CLEAR TEMP CACHE</button>
+        <button type="button" class="tool-btn primary" data-fm="mobile-pick">CHOOSE A FOLDER</button>
       </div>
-      <div class="tool-note">Chats, tasks, memories and settings stay in your account. “Clear temp cache” only removes downloaded web caches, never your data.</div>`);
-    $('btnToolSync')?.addEventListener('click', async () => {
-      const b = $('btnToolSync');
-      if (b) { b.disabled = true; b.textContent = 'SYNCING…'; }
+      ${fm.preview ? `
+        <div class="tool-row" style="margin-top:12px">
+          <b style="flex:1;color:var(--hi);font-weight:400">${escapeHtml(fm.preview.name)}</b>
+          <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
+          <button type="button" class="tool-btn primary" data-fm="preview-import">COPY TO JARVIS STORAGE</button>
+        </div>
+        <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}</pre>` : ''}`;
+  };
+
+  const renderStorage = () => {
+    if (!toolSheet || toolSheet.hidden) return;
+    try { window.__jarvisVaultChanged?.(); } catch {}
+    const body = $('toolBody');
+    if (!body) return;
+    body.innerHTML = `
+      <div class="fm-tabs">
+        <button type="button" class="fm-tab ${fm.root === 'jarvis' ? 'on' : ''}" data-fm-root="jarvis">JARVIS STORAGE</button>
+        <button type="button" class="fm-tab ${fm.root === 'mobile' ? 'on' : ''}" data-fm-root="mobile">MOBILE STORAGE</button>
+      </div>
+      ${fm.root === 'jarvis' ? `
+        ${!Drive.configured() ? `
+          <div class="fm-hero">
+            <b>Link your Google Drive storage</b>
+            <p>Mirror JARVIS projects and files to your own Google Drive so phone storage never fills and your work follows you to a new device.</p>
+            <button type="button" class="tool-btn primary" data-fm="drive-setup">LINK YOUR GOOGLE DRIVE</button>
+          </div>` : ''}
+        <div class="fm-toolbar">
+          <button type="button" class="tool-btn primary" data-fm="newfolder">+ FOLDER</button>
+          <button type="button" class="tool-btn" data-fm="newfile">+ FILE</button>
+          <button type="button" class="tool-btn" data-fm="upload">UPLOAD</button>
+        </div>
+        <input id="fmUpload" class="fm-folder-pick" type="file" multiple>
+        ${renderJarvisFiles()}`
+      : renderMobile()}`;
+  };
+
+  const openStorage = () => {
+    openTool('STORAGE', '');
+    fm.root = 'jarvis';
+    fm.path = '/';
+    fm.preview = null;
+    fm.showingDrive = false;
+    const nat = nativeStorage();
+    fm.mobileIsNative = !!nat;
+    if (nat) {
+      try { fm.mobileGranted = !!JSON.parse(nat.storageState()).allFiles; } catch { fm.mobileGranted = false; }
+    }
+    renderStorage();
+  };
+
+  $('btnTopStorage')?.addEventListener('click', openStorage);
+
+  // Used after a cloud restore to show the restored project files at once.
+  window.__jarvisRefreshStorage = () => {
+    if (toolSheet && !toolSheet.hidden && fm.root === 'jarvis') renderStorage();
+  };
+
+  // When the user returns from Android's "All files access" screen, refresh
+  // the mobile storage view automatically.
+  const recheckMobileAccess = () => {
+    if (!toolSheet || toolSheet.hidden || fm.root !== 'mobile') return;
+    const nat = nativeStorage();
+    if (!nat) return;
+    let granted = false;
+    try { granted = !!JSON.parse(nat.storageState()).allFiles; } catch { granted = false; }
+    if (granted !== fm.mobileGranted) {
+      fm.mobileGranted = granted;
+      if (granted) fm.mobilePath = '';
+      renderStorage();
+    }
+  };
+  window.addEventListener('focus', recheckMobileAccess);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') recheckMobileAccess();
+  });
+
+  $('toolBody')?.addEventListener('click', async (e) => {
+    const t = e.target;
+    const rootBtn = t.closest('[data-fm-root]');
+    if (rootBtn) { fm.root = rootBtn.dataset.fmRoot; fm.preview = null; renderStorage(); return; }
+
+    const crumb = t.closest('[data-fm-crumb]');
+    if (crumb) { fm.path = crumb.dataset.fmCrumb; fm.preview = null; renderStorage(); return; }
+
+    if (t.closest('[data-fm-mobile-up]')) {
+      const base = (fm.mobilePath || '').replace(/\/+$/, '');
+      const cut = base.lastIndexOf('/');
+      fm.mobilePath = cut > 0 ? base.slice(0, cut) : '';
+      fm.preview = null;
+      renderStorage();
+      return;
+    }
+
+    const mobileItem = t.closest('[data-fm-mobile]');
+    if (mobileItem) {
+      const path = mobileItem.dataset.fmMobile;
+      const isDir = mobileItem.dataset.fmDir === '1';
+      if (isDir) { fm.mobilePath = path; fm.preview = null; renderStorage(); return; }
       try {
-        // A manual sync first pulls the cloud copy, then unlocks saving.
+        const nat = nativeStorage();
+        const res = JSON.parse(nat.readTextFile(path));
+        if (!res.ok) { toast(res.error || 'Cannot preview this file.'); return; }
+        fm.preview = { source: 'mobile', path, name: path.split('/').pop(), text: res.text };
+        renderStorage();
+      } catch { toast('Cannot preview this file.'); }
+      return;
+    }
+
+    const jarvisItem = t.closest('[data-fm-open]');
+    if (jarvisItem) {
+      const path = jarvisItem.dataset.fmOpen;
+      const isDir = jarvisItem.dataset.fmDir === '1';
+      if (isDir) { fm.path = path; fm.preview = null; renderStorage(); return; }
+      const file = Vault.read(path);
+      if (!file) { toast('File not found.'); return; }
+      fm.preview = { source: 'jarvis', path, name: path.split('/').pop(), text: file.text };
+      renderStorage();
+      return;
+    }
+
+    const driveItem = t.closest('[data-fm-drive]');
+    if (driveItem) {
+      if (driveItem.dataset.fmDir === '1') { toast('Open Drive folders from the Drive app.'); return; }
+      try {
+        const text = await Drive.download(driveItem.dataset.fmDrive);
+        const name = driveItem.dataset.fmDriveName || 'drive-file.txt';
+        const res = Vault.write(fm.path + '/' + name, text, { overwrite: false });
+        toast(res.ok ? 'Downloaded into JARVIS STORAGE.' : res.error);
+        renderStorage();
+      } catch (err) { toast(err.message || 'Download failed.'); }
+      return;
+    }
+
+    const act = t.closest('[data-fm]')?.dataset.fm;
+    if (!act) return;
+
+    if (act === 'newfolder') {
+      const name = String(window.prompt('New folder name:') || '').trim();
+      if (!name) return;
+      const res = Vault.mkdir(fm.path + '/' + name.replace(/[\/\\]/g, '_'));
+      if (!res.ok) toast(res.error);
+      renderStorage();
+      return;
+    }
+    if (act === 'newfile') {
+      const name = String(window.prompt('New file name (for example notes.txt):') || '').trim();
+      if (!name) return;
+      const text = String(window.prompt('File content (leave empty for a blank file):') || '');
+      const res = Vault.write(fm.path + '/' + name.replace(/[\/\\]/g, '_'), text, { overwrite: false });
+      toast(res.ok ? 'File created.' : res.error);
+      renderStorage();
+      return;
+    }
+    if (act === 'upload') { $('fmUpload')?.click(); return; }
+    if (act === 'export') {
+      const blob = new Blob([Vault.exportAll()], { type: 'application/json' });
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = 'jarvis-storage-' + new Date().toISOString().slice(0, 10) + '.json';
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+      toast('Vault exported as a JSON backup.');
+      return;
+    }
+    if (act === 'preview-close') { fm.preview = null; renderStorage(); return; }
+    if (act === 'preview-save') {
+      if (!fm.preview) return;
+      try {
+        await Drive.upload(fm.preview.name, fm.preview.text);
+        toast('Saved to Google Drive.');
+      } catch (err) { toast(err.message || 'Drive upload failed.'); }
+      return;
+    }
+    if (act === 'preview-import') {
+      if (!fm.preview) return;
+      const res = Vault.write('/imports/' + fm.preview.name.replace(/[\/\\]/g, '_'), fm.preview.text, { overwrite: false });
+      toast(res.ok ? 'Copied into JARVIS STORAGE /imports.' : res.error);
+      if (res.ok) { fm.root = 'jarvis'; fm.path = '/imports'; fm.preview = null; renderStorage(); }
+      return;
+    }
+    if (act === 'mobile-pick') {
+      $('fmFolderPick')?.click();
+      return;
+    }
+    if (act === 'mobile-permission') {
+      try { nativeStorage().openAllFilesSettings(); toast('Enable “All files access”, then return and tap CHECK AGAIN.'); }
+      catch { toast('Could not open Android settings.'); }
+      return;
+    }
+    if (act === 'mobile-refresh') {
+      try { fm.mobileGranted = !!JSON.parse(nativeStorage().storageState()).allFiles; } catch { fm.mobileGranted = false; }
+      if (!fm.mobileGranted) toast('Access not granted yet.');
+      renderStorage();
+      return;
+    }
+
+    // ---- Google Drive ----
+    if (act === 'drive-setup' || act === 'drive-forget') {
+      const id = String(window.prompt('Google OAuth Web Client ID\n(from Google Cloud Console → Credentials → OAuth client → Web application)\nEnds with .apps.googleusercontent.com', Drive.clientId()) || '').trim();
+      if (!id) return;
+      const res = Drive.setClientId(id);
+      toast(res.ok ? 'Client ID saved. Now connect Google Drive.' : res.error);
+      renderStorage();
+      return;
+    }
+    if (act === 'drive-connect') {
+      const b = t.closest('[data-fm]');
+      if (b) { b.disabled = true; b.textContent = 'CONNECTING…'; }
+      try {
+        await Drive.connect();
+        toast('Google Drive connected.');
+      } catch (err) { toast(err.message || 'Google Drive connection failed.'); }
+      renderStorage();
+      return;
+    }
+    if (act === 'drive-disconnect') {
+      Drive.disconnect();
+      fm.showingDrive = false;
+      fm.driveFiles = [];
+      toast('Google Drive disconnected.');
+      renderStorage();
+      return;
+    }
+    if (act === 'drive-list') {
+      if (fm.showingDrive) { fm.showingDrive = false; renderStorage(); return; }
+      try {
+        fm.driveFiles = await Drive.list();
+        fm.showingDrive = true;
+        renderStorage();
+      } catch (err) { toast(err.message || 'Could not read Drive.'); }
+      return;
+    }
+    if (act === 'drive-sync') {
+      const files = Vault.listAll ? Vault.listAll() : null;
+      const all = files || (() => {
+        const out = [];
+        const walk = (path) => {
+          for (const e of Vault.list(path)) {
+            if (e.dir) walk(e.path);
+            else { const f = Vault.read(e.path); if (f) out.push(f); }
+          }
+        };
+        walk('/');
+        return out;
+      })();
+      if (!all.length) { toast('JARVIS STORAGE is empty.'); return; }
+      let done = 0, failed = 0;
+      for (const f of all) {
+        try { await Drive.upload(f.path.replace(/^\//, ''), f.text); done++; }
+        catch { failed++; }
+      }
+      toast(`Drive sync: ${done} uploaded${failed ? ', ' + failed + ' failed' : ''}.`);
+      return;
+    }
+    if (act === 'account-sync') {
+      try {
         cloudRestoreDone = false;
         await syncCloudToLocal();
         Store.reloadFromStorage();
         refreshFromStore();
-        toast(cloudRestoreDone ? 'Cloud workspace synced.' : 'Cloud unreachable. Local data kept safe.');
+        toast(cloudRestoreDone ? 'Account workspace synced.' : 'Cloud unreachable. Local data kept safe.');
       } catch { toast('Cloud unreachable. Local data kept safe.'); }
-      closeTool();
-    });
-    $('btnToolClearCache')?.addEventListener('click', async () => {
-      try {
-        if ('caches' in window) {
-          const ks = await caches.keys();
-          await Promise.all(ks.map(k => caches.delete(k)));
-        }
-        toast('Temporary web cache cleared. Your data is untouched.');
-      } catch { toast('Cache clear failed.'); }
-      closeTool();
-    });
+      return;
+    }
+
+  });
+
+  // File inputs are global (created per render), so listen once on the body.
+  document.addEventListener('change', async (e) => {
+    if (e.target.id === 'fmUpload') {
+      const files = Array.from(e.target.files || []);
+      let ok = 0;
+      for (const f of files) {
+        if (f.size > 400 * 1024) { toast(f.name + ' is too large (max 400 KB).'); continue; }
+        try {
+          const text = await f.text();
+          const res = Vault.write(fm.path + '/' + f.name.replace(/[\/\\]/g, '_'), text, { overwrite: false });
+          if (res.ok) ok++;
+        } catch { /* ignore */ }
+      }
+      e.target.value = '';
+      toast(ok + ' file(s) uploaded to JARVIS STORAGE.');
+      renderStorage();
+      return;
+    }
+    if (e.target.id === 'fmFolderPick') {
+      const files = Array.from(e.target.files || []);
+      fm.preview = null;
+      if (!files.length) return;
+      fm.root = 'mobile';
+      // Show the picked folder as a flat list in the preview area.
+      fm.mobilePath = (files[0].webkitRelativePath || '').split('/')[0] || 'Selected folder';
+      const listing = files.slice(0, 300).map(f => ({
+        name: f.webkitRelativePath || f.name,
+        path: f.webkitRelativePath || f.name,
+        dir: false,
+        size: f.size,
+        file: f,
+      }));
+      const rows = listing.map(f => `
+        <div class="fm-item" data-fm-picked="${escapeHtml(f.path)}">
+          <span class="fm-ico">${fileIcon(false)}</span>
+          <span class="fm-name"><b>${escapeHtml(f.name)}</b><span>${formatBytes(f.size)}</span></span>
+          <span class="fm-arrow">👁</span>
+        </div>`).join('');
+      if ($('toolBody')) {
+        $('toolBody').innerHTML = `
+          <div class="fm-tabs">
+            <button type="button" class="fm-tab" data-fm-root="jarvis">JARVIS STORAGE</button>
+            <button type="button" class="fm-tab on" data-fm-root="mobile">MOBILE STORAGE</button>
+          </div>
+          <div class="fm-path">${escapeHtml(fm.mobilePath)} · ${files.length} file(s)</div>
+          <div class="fm-list">${rows}</div>
+          <div class="tool-note">Browser folder view. Tap a text file to preview it; the APK can browse the whole phone.</div>`;
+      }
+      window.__fmPicked = listing;
+      return;
+    }
+  });
+
+  // Preview a file chosen with the browser folder picker.
+  $('toolBody')?.addEventListener('click', async (e) => {
+    const picked = e.target.closest('[data-fm-picked]');
+    if (!picked) return;
+    const list = window.__fmPicked || [];
+    const f = list.find(x => x.path === picked.dataset.fmPicked);
+    if (!f?.file) return;
+    if (f.file.size > 400 * 1024) { toast('File is too large to preview.'); return; }
+    try {
+      const text = await f.file.text();
+      fm.preview = { source: 'mobile', path: f.path, name: f.name, text };
+      if ($('toolBody')) {
+        const old = $('toolBody').querySelector('.fm-preview');
+        const wrap = document.createElement('div');
+        wrap.innerHTML = `<div class="tool-row" style="margin-top:12px">
+            <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(f.name)}</b>
+            <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
+            <button type="button" class="tool-btn primary" data-fm="preview-import">COPY TO JARVIS STORAGE</button>
+          </div><pre class="fm-preview">${escapeHtml(text.slice(0, 12000))}</pre>`;
+        if (old) old.replaceWith(wrap);
+        else $('toolBody').appendChild(wrap);
+      }
+    } catch { toast('Cannot preview this file.'); }
   });
 
   // HUD top & dock buttons
   $('btnOpenChat')?.addEventListener('click', () => openPane('chatView'));
   $('btnOpenSettings')?.addEventListener('click', () => openPane('setView'));
-  $('btnOpenDrawerHud')?.addEventListener('click', () => { renderDrawer(); openPane('drawerView'); });
   $('btnDrawerDock')?.addEventListener('click', () => { activeDrawerTab = 'tasks'; renderDrawer(); openPane('drawerView'); });
   $('btnScreenShareDock')?.addEventListener('click', () => {
     toast('Screen share is not available yet.');
@@ -2419,6 +2924,7 @@ function init() {
       t.textContent = 'SIGNING OUT…';
       try {
         await Auth.signOut();
+        try { localStorage.removeItem('jarvis_had_session'); } catch {}
         // Ensure the login screen is visible even if the auth event is late.
         try { document.querySelectorAll('.screen-pane.open').forEach(p => p.classList.remove('open')); } catch (_) {}
         showAuthScreen();
@@ -2664,6 +3170,7 @@ function refreshFromStore() {
 async function enterAppFromCloud() {
   window.__jarvisSkipIntro = true;
   window.__jarvisSkipLock = true;
+  finishBootLoader();
   hideAuth();
   startAppOnce();
   // Restore the cloud workspace in the background, then refresh the UI.
@@ -2672,6 +3179,7 @@ async function enterAppFromCloud() {
     Store.reloadFromStorage();
     refreshFromStore();
   } catch (e) { console.warn(e); }
+  restoreVaultFromCloud().catch(() => {});
 }
 
 let _authHandledUser = false;
@@ -2692,13 +3200,21 @@ function handleAuthUser(user) {
     // ignore the listener until it has finished so a rejected account can
     // never slip into the app.
     if (authSubmitInFlight) return;
+    try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
     // Token refreshes also fire this; one entry per sign-in is enough.
     if (_authHandledUser) return;
     _authHandledUser = true;
     enterAppFromCloud();
   } else {
     _authHandledUser = false;
+    try { localStorage.removeItem('jarvis_had_session'); } catch {}
     sessionStorage.removeItem('jarvis_auth_synced');
+    // Firebase fires a null user on first start before it restores a saved
+    // session. Do not flash the login form; only fall back to it when the
+    // session really is gone.
+    setTimeout(() => {
+      if (!Auth.currentUser() && !authSubmitInFlight && !_authHandledUser) showAuthScreen();
+    }, 6000);
     const passEl = $('authPass');
     if (passEl) passEl.value = '';
     authMode = 'login';
@@ -2711,6 +3227,9 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot() {
   initAuthUI();
+  // Remember that this device was signed in, so a slow Firebase start shows
+  // "restoring session" instead of the login form.
+  const hadSession = localStorage.getItem('jarvis_had_session') === '1';
 
   if (!Auth.isConfigured()) {
     hideAuth();
@@ -2724,7 +3243,7 @@ async function boot() {
   hideAuth();
 
   const t0 = performance.now();
-  const MIN_BOOT_MS = 2000;
+  const MIN_BOOT_MS = 1100;
   let initRes = null;
   let initErr = null;
 
@@ -2758,6 +3277,7 @@ async function boot() {
 
   const user = Auth.currentUser();
   if (user) {
+    localStorage.setItem('jarvis_had_session', '1');
     // Enter the app right away; the cloud workspace loads in the background.
     _authHandledUser = true;
     finishBootLoader();
@@ -2769,8 +3289,23 @@ async function boot() {
       bindAuthListener();
       syncCloudToLocal()
         .then(() => { Store.reloadFromStorage(); refreshFromStore(); })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => { restoreVaultFromCloud().catch(() => {}); });
     }, 130);
+    return;
+  }
+
+  // The device had a session but Firebase has not restored it yet: keep the
+  // loader and let the auth listener enter the app, instead of flashing login.
+  if (hadSession) {
+    bindAuthListener();
+    setTimeout(() => {
+      if (!Auth.currentUser()) {
+        localStorage.removeItem('jarvis_had_session');
+        finishBootLoader();
+        showAuthScreen();
+      }
+    }, 6000);
     return;
   }
 

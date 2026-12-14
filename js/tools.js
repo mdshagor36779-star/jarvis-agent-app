@@ -4,7 +4,11 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-14-2';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-14-3';
+import { Vault } from './vault.js?v=2026-12-14-3';
+
+// Tells the app to back the vault up to the account / Drive after a change.
+const notifyVault = () => { try { if (typeof window !== 'undefined') window.__jarvisVaultChanged?.(); } catch { /* ignore */ } };
 
 const TOOL_SPECS = [
   {
@@ -100,6 +104,39 @@ const TOOL_SPECS = [
     parameters: {
       type: 'object',
       properties: {}
+    }
+  },
+  {
+    name: 'vault_file',
+    description: 'Read, write, list, create folders, rename or delete files in JARVIS STORAGE (project data, notes, code, exports). Paths start with / like /projects/site/index.html.',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'read', 'write', 'mkdir', 'rename', 'delete', 'usage'],
+          description: 'File operation.'
+        },
+        path: { type: 'string', description: 'Absolute vault path, e.g. /projects/app/index.html or /notes/todo.txt.' },
+        content: { type: 'string', description: 'File body when action is write.' },
+        name: { type: 'string', description: 'New name when action is rename.' }
+      },
+      required: ['action']
+    }
+  },
+  {
+    name: 'save_project',
+    description: 'Save a whole project (multiple files) into JARVIS STORAGE under /projects/<name>. Use after building a website, script, document or any file set.',
+    parameters: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'Project/folder name.' },
+        files: {
+          type: 'object',
+          description: 'Map of relative file name to file content, e.g. {"index.html":"…","style.css":"…"}.'
+        }
+      },
+      required: ['name', 'files']
     }
   },
   {
@@ -302,6 +339,38 @@ export async function executeTool(name, args = {}, hooks = {}) {
           localString: now.toLocaleString(),
           timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone,
         };
+        break;
+      }
+
+      case 'vault_file': {
+        const action = String(args.action || 'list');
+        const path = String(args.path || '/');
+        if (action === 'list') result = { path, entries: Vault.list(path) };
+        else if (action === 'read') {
+          const f = Vault.read(path);
+          result = f ? { path: f.path, text: f.text, updatedAt: f.updatedAt } : { error: 'File not found' };
+        } else if (action === 'write') {
+          const res = Vault.write(path, String(args.content ?? ''));
+          result = res.ok ? { saved: res.path, size: res.size } : { error: res.error };
+        } else if (action === 'mkdir') result = Vault.mkdir(path);
+        else if (action === 'rename') result = Vault.rename(path, args.name);
+        else if (action === 'delete') result = Vault.remove(path);
+        else if (action === 'usage') result = Vault.usage();
+        else throw new Error('Unknown vault action: ' + action);
+        if (action !== 'list' && action !== 'read' && action !== 'usage') notifyVault();
+        break;
+      }
+
+      case 'save_project': {
+        const name = String(args.name || '').trim();
+        if (!name) throw new Error('Project name required');
+        let files = args.files;
+        if (typeof files === 'string') {
+          try { files = JSON.parse(files); } catch { throw new Error('files must be an object of name → content'); }
+        }
+        if (!files || typeof files !== 'object') throw new Error('files object required');
+        result = Vault.saveProject(name, files);
+        notifyVault();
         break;
       }
 

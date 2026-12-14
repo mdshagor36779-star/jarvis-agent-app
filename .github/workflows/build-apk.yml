@@ -71,7 +71,9 @@ jobs:
               "android.permission.POST_NOTIFICATIONS",
               "android.permission.FOREGROUND_SERVICE",
               "android.permission.FOREGROUND_SERVICE_MICROPHONE",
-              "android.permission.WAKE_LOCK"
+              "android.permission.WAKE_LOCK",
+              "android.permission.READ_EXTERNAL_STORAGE",
+              "android.permission.MANAGE_EXTERNAL_STORAGE"
             ];
             const additions = perms
               .filter(p => !xml.includes(p))
@@ -87,6 +89,9 @@ jobs:
           android:exported="false"
           android:foregroundServiceType="microphone" />
           </application>`);
+            }
+            if (!xml.includes("requestLegacyExternalStorage")) {
+              xml = xml.replace("<application", "<application android:requestLegacyExternalStorage=\"true\"");
             }
             fs.writeFileSync(process.argv[1], xml);
           ' "$MANIFEST"

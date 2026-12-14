@@ -49,6 +49,120 @@ public class JarvisNative {
         return read();
     }
 
+    /* ================= MOBILE STORAGE BRIDGE ================= */
+
+    /** True when the app may list the phone's shared storage. */
+    @JavascriptInterface
+    public String storageState() {
+        boolean all = true;
+        try {
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                all = android.os.Environment.isExternalStorageManager();
+            } else {
+                all = ctx.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
+                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            }
+        } catch (Exception ignored) { }
+        File root = android.os.Environment.getExternalStorageDirectory();
+        return "{\"ok\":true,\"allFiles\":" + all
+                + ",\"root\":\"" + esc(root != null ? root.getAbsolutePath() : "/storage/emulated/0") + "\"}";
+    }
+
+    /** Open the system screen where the user allows "All files access". */
+    @JavascriptInterface
+    public boolean openAllFilesSettings() {
+        try {
+            Intent i;
+            if (android.os.Build.VERSION.SDK_INT >= 30) {
+                i = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                i.setData(android.net.Uri.parse("package:" + ctx.getPackageName()));
+            } else {
+                i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(android.net.Uri.parse("package:" + ctx.getPackageName()));
+            }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            return false;
+        }
+    }
+
+    /** List one folder as JSON: files and directories with size and mtime. */
+    @JavascriptInterface
+    public String listDir(String path) {
+        try {
+            File dir = (path == null || path.trim().isEmpty())
+                    ? android.os.Environment.getExternalStorageDirectory()
+                    : new File(path);
+            if (!dir.exists() || !dir.isDirectory()) {
+                return "{\"ok\":false,\"error\":\"Folder not found\"}";
+            }
+            File[] items = dir.listFiles();
+            StringBuilder sb = new StringBuilder(4096);
+            sb.append("{\"ok\":true,\"path\":\"").append(esc(dir.getAbsolutePath())).append("\",\"entries\":[");
+            if (items != null) {
+                java.util.Arrays.sort(items, (a, b) -> {
+                    if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                    return a.getName().compareToIgnoreCase(b.getName());
+                });
+                boolean first = true;
+                for (File f : items) {
+                    if (!first) sb.append(',');
+                    first = false;
+                    sb.append("{\"name\":\"").append(esc(f.getName()))
+                      .append("\",\"path\":\"").append(esc(f.getAbsolutePath()))
+                      .append("\",\"dir\":").append(f.isDirectory())
+                      .append(",\"size\":").append(f.isDirectory() ? 0 : f.length())
+                      .append(",\"mtime\":").append(f.lastModified())
+                      .append('}');
+                }
+            }
+            sb.append("]}");
+            return sb.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
+        }
+    }
+
+    /** Read a small text file for the in-app preview (max 512 KB). */
+    @JavascriptInterface
+    public String readTextFile(String path) {
+        try {
+            File f = new File(path);
+            if (!f.exists() || !f.isFile()) return "{\"ok\":false,\"error\":\"File not found\"}";
+            if (f.length() > 524288) return "{\"ok\":false,\"error\":\"File is too large to preview\"}";
+            StringBuilder sb = new StringBuilder();
+            BufferedReader r = new BufferedReader(new FileReader(f));
+            char[] buf = new char[4096];
+            int n;
+            while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
+            r.close();
+            return "{\"ok\":true,\"text\":\"" + esc(sb.toString()) + "\"}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
+        }
+    }
+
+    private static String esc(String s) {
+        if (s == null) return "";
+        StringBuilder sb = new StringBuilder(s.length() + 16);
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"': sb.append("\\\""); break;
+                case '\\': sb.append("\\\\"); break;
+                case '\n': sb.append("\\n"); break;
+                case '\r': sb.append("\\r"); break;
+                case '\t': sb.append("\\t"); break;
+                default:
+                    if (c < 0x20) sb.append(String.format(Locale.US, "\\u%04x", (int) c));
+                    else sb.append(c);
+            }
+        }
+        return sb.toString();
+    }
+
     private static Double parseOrNull(String s) {
         try { return Double.parseDouble(s); } catch (Exception e) { return null; }
     }
