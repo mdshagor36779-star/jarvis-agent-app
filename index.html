@@ -5,11 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
   <meta name="theme-color" content="#02060d">
   <title>JARVIS · AI Agent</title>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-4">
-  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap">
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-4">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-4">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-4">
+  <style>html,body{background:#02060d;color:#8fe6ff;margin:0;padding:0;min-height:100vh}</style>
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-7">
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
+  <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-7">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-7">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-7">
 </head>
 <body>
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -424,11 +426,43 @@
     </div>
   </aside>
 
+
+  <!-- Drive connect floating panel -->
+  <div id="driveConnect" class="drive-sheet" hidden>
+    <div class="drive-card box" role="dialog" aria-modal="true" aria-label="Link Google Drive">
+      <div class="drive-card-h">
+        <div class="drive-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
+        <h3>Connect Google Drive Server</h3>
+        <p>Link your real Google Drive account to turn it into your JARVIS cloud storage server. Your existing Drive files will be organized, and JARVIS will create dedicated <b>Projects</b>, <b>Models (2D/3D)</b>, <b>App Data</b>, <b>Documents</b>, and <b>Media</b> folders.</p>
+      </div>
+      <div class="drive-steps">
+        <div class="dstep"><span>1</span> Tap <b>Open Browser</b> to open Google Drive sign-in</div>
+        <div class="dstep"><span>2</span> Choose your Google Drive account and grant Drive access</div>
+        <div class="dstep"><span>3</span> Return here — your 15 GB+ Drive storage server activates automatically</div>
+      </div>
+      <details class="drive-adv" id="driveAdv">
+        <summary>Google OAuth Client Setup (one-time)</summary>
+        <label class="field-label">Google OAuth Client ID</label>
+        <input id="driveClientId" class="text-input" type="text" placeholder="xxxx.apps.googleusercontent.com" autocomplete="off" spellcheck="false">
+        <p class="field-hint">Enable <b>Google Drive API</b> in Google Cloud Console → Credentials → Create OAuth Client ID (<b>Web application</b> or <b>Desktop</b>) and add this exact Redirect URI:</p>
+        <p class="field-hint" id="driveRedirectUri" style="word-break:break-all;color:#bfefff"></p>
+        <div class="tool-actions" style="margin-top:8px">
+          <button type="button" class="tool-btn" data-fm="drive-copy-uri">COPY URI</button>
+          <button type="button" class="tool-btn" data-fm="drive-open-console">CLOUD CONSOLE</button>
+          <button type="button" class="tool-btn primary" data-fm="drive-save-id">SAVE ID</button>
+        </div>
+      </details>
+      <div class="drive-actions">
+        <button type="button" class="tool-btn" data-fm="drive-cancel">Cancel</button>
+        <button type="button" class="tool-btn primary" data-fm="drive-connect">Open Browser</button>
+      </div>
+    </div>
+  </div>
   <script>
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-4';
+      var BUILD = '2026-12-14-7';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -450,6 +484,7 @@
       } catch (e) {}
     })();
   </script>
-  <script type="module" src="./js/app.js?v=2026-12-14-4"></script>
+  <script>window.JARVIS_DRIVE_CLIENT_ID = window.JARVIS_DRIVE_CLIENT_ID || "";</script>
+  <script type="module" src="./js/app.js?v=2026-12-14-7"></script>
 </body>
 </html>

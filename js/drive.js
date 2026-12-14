@@ -1,75 +1,265 @@
 /**
- * Google Drive storage for JARVIS STORAGE.
+ * Real Google Drive Cloud Storage Server for JARVIS STORAGE.
  *
- * Uses Google Identity Services (GIS) with the narrow "drive.file" scope: the
- * app can only see files it created itself, never the rest of the user's
- * Drive. A Google OAuth *Web* client ID is required (entered once on the
- * Storage screen); Google does not allow an app to ship someone else's client
- * secret, so the app owner creates the client ID in Google Cloud Console and
- * adds the app's origin as an authorised JavaScript origin.
+ * Uses real Google OAuth 2.0 in the system browser (never embedded WebView),
+ * supports both Web redirect & Android APK deep-link callback (com.jarvis.agent://oauth2redirect),
+ * creates an organized server hierarchy (Projects, Models/2D, Models/3D, App Data,
+ * Documents, Media, Downloads, Backups), and organizes existing Drive files.
  */
-
 const CLIENT_KEY = 'jarvis_gdrive_client_id';
+const REDIRECT_MODE_KEY = 'jarvis_gdrive_redirect_mode'; // 'web_relay' | 'custom_scheme'
 const TOKEN_KEY = 'jarvis_gdrive_token';
-const SCOPE = 'https://www.googleapis.com/auth/drive.file';
+const STATE_KEY = 'jarvis_gdrive_oauth_state';
+const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
+const RETURN_KEY = 'jarvis_gdrive_return';
+
+const SCOPE = 'https://www.googleapis.com/auth/drive';
 const FOLDER_NAME = 'JARVIS STORAGE';
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
+const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
+const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
-let tokenClient = null;
-let tokenPromise = null;
+const WEB_RELAY_URI = 'https://mdshagor36779-star.github.io/jarvis-agent-app/';
+const APK_SCHEME_URI = 'com.jarvis.agent://oauth2redirect';
+
+const JARVIS_FOLDERS = [
+  'Projects',
+  'Models',
+  'Models/3D',
+  'Models/2D',
+  'App Data',
+  'Documents',
+  'Media',
+  'Media/Images',
+  'Media/Audio',
+  'Media/Video',
+  'Downloads',
+  'Backups',
+];
+
 let folderCache = null;
+const dirCache = new Map();
+const oauthListeners = new Set();
 
 function readJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
 }
 
+function isApkRuntime() {
+  return !!(window.JarvisNative && typeof window.JarvisNative.openExternal === 'function')
+    || (location.protocol === 'https:' && location.hostname === 'localhost')
+    || location.protocol === 'capacitor:';
+}
+
+function currentTokenObj() {
+  return readJson(TOKEN_KEY, null);
+}
+
 function currentToken() {
-  const t = readJson(TOKEN_KEY, null);
+  const t = currentTokenObj();
   if (!t?.access_token) return null;
   if (t.expires_at && Date.now() > t.expires_at - 60_000) return null;
   return t.access_token;
 }
 
-function saveToken(res) {
-  const expires = Number(res.expires_in) || 3500;
+function saveToken(token, expiresIn, refreshToken = null) {
+  const expires = Number(expiresIn) || 3500;
+  const prev = currentTokenObj();
   localStorage.setItem(TOKEN_KEY, JSON.stringify({
-    access_token: res.access_token,
+    access_token: String(token),
+    refresh_token: refreshToken || prev?.refresh_token || null,
     expires_at: Date.now() + expires * 1000,
   }));
 }
 
-function loadGis() {
-  if (window.google?.accounts?.oauth2) return Promise.resolve();
-  return new Promise((resolve, reject) => {
-    const existing = document.getElementById('gis-client');
-    if (existing) {
-      existing.addEventListener('load', () => resolve());
-      existing.addEventListener('error', () => reject(new Error('Google sign-in failed to load')));
-      return;
-    }
-    const s = document.createElement('script');
-    s.id = 'gis-client';
-    s.src = 'https://accounts.google.com/gsi/client';
-    s.async = true;
-    s.defer = true;
-    s.onload = () => resolve();
-    s.onerror = () => reject(new Error('Google sign-in failed to load'));
-    document.head.appendChild(s);
-  });
+function redirectUri() {
+  if (!isApkRuntime()) {
+    return location.origin + location.pathname;
+  }
+  const mode = localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay';
+  return mode === 'custom_scheme' ? APK_SCHEME_URI : WEB_RELAY_URI;
 }
 
+function b64Url(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+async function createPkcePair() {
+  const rand = new Uint8Array(32);
+  crypto.getRandomValues(rand);
+  const verifier = b64Url(rand);
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier));
+  const challenge = b64Url(new Uint8Array(digest));
+  return { verifier, challenge };
+}
+
+function bounceToApkIfNeeded(hash, search) {
+  const params = new URLSearchParams((hash || '').replace(/^#/, '') || (search || '').replace(/^\?/, ''));
+  const st = params.get('state') || '';
+  if (!isApkRuntime() && st.startsWith('apk_')) {
+    const target = `${APK_SCHEME_URI}${search || ''}${hash || ''}`;
+    try {
+      window.location.replace(target);
+    } catch {
+      window.location.href = target;
+    }
+    // Render a fallback button in case Chrome blocks automatic custom-scheme redirect
+    document.addEventListener('DOMContentLoaded', () => {
+      const box = document.createElement('div');
+      box.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#02060d;color:#d6f6ff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:sans-serif;gap:14px;';
+      box.innerHTML = `<h2 style="margin:0;color:#19c8ff">Google Drive Linked</h2><p style="margin:0;color:#8fe6ff;max-width:320px">Tap below to return to the JARVIS AI app.</p><a href="${target.replace(/"/g, '&quot;')}" style="padding:14px 22px;border-radius:12px;background:#19c8ff;color:#02060d;font-weight:700;text-decoration:none">RETURN TO JARVIS APP</a>`;
+      document.body.appendChild(box);
+    });
+    return true;
+  }
+  return false;
+}
+
+function parseOAuthParams(hashStr, searchStr) {
+  if (bounceToApkIfNeeded(hashStr, searchStr)) return false;
+
+  const hash = String(hashStr || '').replace(/^#/, '');
+  const search = String(searchStr || '').replace(/^\?/, '');
+
+  if (hash.includes('access_token=')) {
+    const p = new URLSearchParams(hash);
+    const token = p.get('access_token');
+    const state = p.get('state') || '';
+    const expected = localStorage.getItem(STATE_KEY) || sessionStorage.getItem(STATE_KEY) || '';
+    if (!token || (expected && state !== expected)) return false;
+    saveToken(token, p.get('expires_in'));
+    localStorage.removeItem(STATE_KEY);
+    sessionStorage.removeItem(STATE_KEY);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch {}
+    return true;
+  }
+  return false;
+}
+
+const _oauthReturned = parseOAuthParams(location.hash, location.search);
+
+async function exchangeAuthCode(code) {
+  const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';
+  const verifier = localStorage.getItem(VERIFIER_KEY) || '';
+  if (!clientId || !verifier) throw new Error('Missing PKCE verifier or client ID.');
+  const body = new URLSearchParams({
+    client_id: clientId,
+    code,
+    code_verifier: verifier,
+    grant_type: 'authorization_code',
+    redirect_uri: redirectUri(),
+  });
+  const res = await fetch(TOKEN_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    body: body.toString(),
+  });
+  const data = await res.json();
+  if (!res.ok || !data.access_token) {
+    throw new Error(data.error_description || data.error || 'Token exchange failed');
+  }
+  saveToken(data.access_token, data.expires_in, data.refresh_token);
+  localStorage.removeItem(VERIFIER_KEY);
+  localStorage.removeItem(STATE_KEY);
+  return true;
+}
+
+async function refreshAccessTokenIfPossible() {
+  const t = currentTokenObj();
+  const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';
+  if (!t?.refresh_token || !clientId) return false;
+  try {
+    const body = new URLSearchParams({
+      client_id: clientId,
+      refresh_token: t.refresh_token,
+      grant_type: 'refresh_token',
+    });
+    const res = await fetch(TOKEN_URL, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: body.toString(),
+    });
+    const data = await res.json();
+    if (res.ok && data.access_token) {
+      saveToken(data.access_token, data.expires_in, t.refresh_token);
+      return true;
+    }
+  } catch { /* ignore */ }
+  return false;
+}
+
+// Handle deep-link return into Android APK (MainActivity.onNewIntent)
+window.__jarvisOAuthCallback = async (callbackUrl) => {
+  try {
+    const u = new URL(callbackUrl);
+    const hashParams = new URLSearchParams((u.hash || '').replace(/^#/, ''));
+    const queryParams = u.searchParams;
+    const err = hashParams.get('error') || queryParams.get('error');
+    if (err) {
+      oauthListeners.forEach(fn => { try { fn({ ok: false, error: err }); } catch {} });
+      return;
+    }
+    const token = hashParams.get('access_token');
+    if (token) {
+      const state = hashParams.get('state') || '';
+      const expected = localStorage.getItem(STATE_KEY) || '';
+      if (expected && state !== expected) {
+        oauthListeners.forEach(fn => { try { fn({ ok: false, error: 'OAuth state mismatch' }); } catch {} });
+        return;
+      }
+      saveToken(token, hashParams.get('expires_in'));
+      localStorage.removeItem(STATE_KEY);
+      oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
+      return;
+    }
+    const code = queryParams.get('code');
+    if (code) {
+      await exchangeAuthCode(code);
+      oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
+    }
+  } catch (e) {
+    oauthListeners.forEach(fn => { try { fn({ ok: false, error: e.message || 'OAuth callback error' }); } catch {} });
+  }
+};
+
+// Also handle ?code= return in normal web browser
+(async () => {
+  try {
+    const qp = new URLSearchParams(location.search);
+    const code = qp.get('code');
+    const st = qp.get('state') || '';
+    if (code && !st.startsWith('apk_')) {
+      await exchangeAuthCode(code);
+      try { history.replaceState(null, '', location.pathname); } catch {}
+      oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
+    }
+  } catch {}
+})();
+
 async function authHeaders(extra = {}) {
-  const token = currentToken();
+  let token = currentToken();
+  if (!token) {
+    const refreshed = await refreshAccessTokenIfPossible();
+    if (refreshed) token = currentToken();
+  }
   if (!token) throw new Error('Google Drive is not connected');
   return { Authorization: 'Bearer ' + token, ...extra };
 }
 
 async function apiFetch(url, opts = {}) {
-  const res = await fetch(url, { ...opts, headers: await authHeaders(opts.headers || {}) });
+  let res = await fetch(url, { ...opts, headers: await authHeaders(opts.headers || {}) });
+  if (res.status === 401) {
+    const refreshed = await refreshAccessTokenIfPossible();
+    if (refreshed) {
+      res = await fetch(url, { ...opts, headers: await authHeaders(opts.headers || {}) });
+    }
+  }
   if (res.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
-    throw new Error('Google Drive session expired. Reconnect it.');
+    throw new Error('Google Drive session expired. Sign in again.');
   }
   if (!res.ok) {
     let detail = '';
@@ -79,32 +269,39 @@ async function apiFetch(url, opts = {}) {
   return res;
 }
 
-async function findFolder() {
-  if (folderCache) return folderCache;
-  const q = encodeURIComponent(`name='${FOLDER_NAME}' and mimeType='application/vnd.google-apps.folder' and trashed=false and 'root' in parents`);
-  const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name)&spaces=drive`);
+async function ensureFolder(name, parentId) {
+  const key = (parentId || 'root') + ':' + name;
+  if (dirCache.has(key)) return dirCache.get(key);
+  const q = encodeURIComponent(`name='${String(name).replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${parentId || 'root'}' in parents`);
+  const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name)&spaces=drive&pageSize=5`);
   const data = await res.json();
   let id = data.files?.[0]?.id;
   if (!id) {
     const created = await apiFetch(`${API}/files?fields=id`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: FOLDER_NAME, mimeType: 'application/vnd.google-apps.folder', parents: ['root'] }),
+      body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [parentId || 'root'] }),
     });
     id = (await created.json()).id;
   }
-  folderCache = id;
+  dirCache.set(key, id);
   return id;
 }
 
-async function findFile(name) {
-  const folder = await findFolder();
-  const q = encodeURIComponent(`name='${String(name).replace(/'/g, "\\'")}' and '${folder}' in parents and trashed=false`);
-  const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)`);
+async function rootFolder() {
+  if (folderCache) return folderCache;
+  folderCache = await ensureFolder(FOLDER_NAME, 'root');
+  return folderCache;
+}
+
+async function findFile(name, parentId) {
+  const parent = parentId || await rootFolder();
+  const q = encodeURIComponent(`name='${String(name).replace(/'/g, "\\'")}' and '${parent}' in parents and trashed=false`);
+  const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)&pageSize=5`);
   return (await res.json()).files?.[0] || null;
 }
 
-function multipartBody(metadata, text) {
+function multipartTextBody(metadata, text) {
   const boundary = 'jarvis_' + Math.random().toString(36).slice(2);
   const body = [
     `--${boundary}`,
@@ -121,74 +318,121 @@ function multipartBody(metadata, text) {
   return { body, contentType: 'multipart/related; boundary=' + boundary };
 }
 
+function multipartBinaryBlob(metadata, bytes, mimeType = 'application/octet-stream') {
+  const boundary = 'jarvis_bin_' + Math.random().toString(36).slice(2);
+  const head = `--${boundary}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${JSON.stringify(metadata)}\r\n--${boundary}\r\nContent-Type: ${mimeType}\r\n\r\n`;
+  const tail = `\r\n--${boundary}--\r\n`;
+  return {
+    body: new Blob([head, bytes, tail]),
+    contentType: 'multipart/related; boundary=' + boundary,
+  };
+}
+
+function classifyFileFolder(fileName, mimeType = '') {
+  const ext = (String(fileName).split('.').pop() || '').toLowerCase();
+  if (/^(glb|gltf|obj|fbx|stl|blend|dae|3ds|ply)$/.test(ext)) return 'Models/3D';
+  if (/^(psd|ai|fig|sketch|xd)$/.test(ext)) return 'Models/2D';
+  if (/^(png|jpg|jpeg|webp|gif|bmp|svg|heic)$/.test(ext) || mimeType.startsWith('image/')) return 'Media/Images';
+  if (/^(mp3|wav|ogg|m4a|flac|aac)$/.test(ext) || mimeType.startsWith('audio/')) return 'Media/Audio';
+  if (/^(mp4|mkv|mov|webm|avi)$/.test(ext) || mimeType.startsWith('video/')) return 'Media/Video';
+  if (/^(js|ts|py|java|kt|html|css|json|xml|gradle|sh|c|cpp|rs|go|apk|zip|tar|gz)$/.test(ext)) return 'Projects';
+  if (/^(pdf|doc|docx|txt|md|csv|xlsx|ppt|pptx|odt)$/.test(ext) || mimeType.includes('document') || mimeType.includes('pdf')) return 'Documents';
+  return 'Downloads';
+}
+
 export const Drive = {
-  configured() { return !!localStorage.getItem(CLIENT_KEY); },
-  clientId() { return localStorage.getItem(CLIENT_KEY) || ''; },
+  configured() { return !!(localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID); },
+  clientId() { return localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || ''; },
+  redirectMode() { return localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay'; },
+  setRedirectMode(m) { localStorage.setItem(REDIRECT_MODE_KEY, m === 'custom_scheme' ? 'custom_scheme' : 'web_relay'); },
+  consumedReturn() { return _oauthReturned; },
+  redirectUri,
+  isApkRuntime,
+
+  onOAuthEvent(fn) {
+    oauthListeners.add(fn);
+    return () => oauthListeners.delete(fn);
+  },
 
   setClientId(id) {
     const clean = String(id || '').trim();
     if (!clean) {
       localStorage.removeItem(CLIENT_KEY);
       localStorage.removeItem(TOKEN_KEY);
-      folderCache = null;
+      folderCache = null; dirCache.clear();
       return { ok: true, cleared: true };
     }
     if (!/\.apps\.googleusercontent\.com$/i.test(clean)) {
-      return { ok: false, error: 'That does not look like a Google OAuth client ID.' };
+      return { ok: false, error: 'Invalid OAuth Client ID (must end with .apps.googleusercontent.com).' };
     }
     localStorage.setItem(CLIENT_KEY, clean);
     localStorage.removeItem(TOKEN_KEY);
-    folderCache = null;
+    folderCache = null; dirCache.clear();
     return { ok: true };
   },
 
-  connected() { return !!currentToken(); },
+  connected() { return !!(currentToken() || currentTokenObj()?.refresh_token); },
 
-  async connect() {
-    if (!this.configured()) throw new Error('Add a Google OAuth client ID first');
+  async trySilentConnect() {
     if (currentToken()) return true;
-    if (tokenPromise) return tokenPromise;
-    tokenPromise = (async () => {
-      await loadGis();
-      const clientId = this.clientId();
-      tokenClient = window.google.accounts.oauth2.initTokenClient({
-        client_id: clientId,
-        scope: SCOPE,
-        callback: () => {},
-        error_callback: (err) => {
-          if (err?.type === 'popup_closed') return;
-          console.warn('Google auth error', err);
-        },
-      });
-      return new Promise((resolve, reject) => {
-        tokenClient.callback = (res) => {
-          if (res?.error) return reject(new Error(res.error_description || res.error));
-          if (!res?.access_token) return reject(new Error('Google did not return a token'));
-          saveToken(res);
-          resolve(true);
-        };
-        try {
-          tokenClient.requestAccessToken({ prompt: '' });
-        } catch (e) {
-          reject(e);
-        }
-      });
-    })();
-    try {
-      return await tokenPromise;
-    } finally {
-      tokenPromise = null;
+    return refreshAccessTokenIfPossible();
+  },
+
+  /** Opens real Google Sign-In in the system browser (APK) or current tab (Web). */
+  async connect() {
+    const clientId = this.clientId();
+    if (!clientId) throw new Error('No Google OAuth Client ID configured yet.');
+    if (currentToken()) return true;
+
+    const apk = isApkRuntime();
+    const state = (apk ? 'apk_' : 'web_') + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    localStorage.setItem(STATE_KEY, state);
+    sessionStorage.setItem(STATE_KEY, state);
+    localStorage.setItem(RETURN_KEY, String(Date.now()));
+
+    const mode = this.redirectMode();
+    const params = {
+      client_id: clientId,
+      redirect_uri: redirectUri(),
+      scope: SCOPE,
+      include_granted_scopes: 'true',
+      prompt: 'select_account consent',
+      state,
+    };
+
+    if (apk && mode === 'custom_scheme') {
+      // Authorization Code + PKCE for Desktop/Installed OAuth clients
+      const pkce = await createPkcePair();
+      localStorage.setItem(VERIFIER_KEY, pkce.verifier);
+      params.response_type = 'code';
+      params.code_challenge = pkce.challenge;
+      params.code_challenge_method = 'S256';
+      params.access_type = 'offline';
+    } else {
+      // Implicit token (works with Web Application Client ID + HTTPS relay)
+      params.response_type = 'token';
     }
+
+    const url = AUTH + '?' + new URLSearchParams(params).toString();
+    if (window.JarvisNative && typeof window.JarvisNative.openExternal === 'function') {
+      const opened = window.JarvisNative.openExternal(url);
+      if (!opened) throw new Error('Could not open device browser for Google sign-in.');
+      return true;
+    }
+    window.location.href = url;
+    return true;
   },
 
   disconnect() {
     localStorage.removeItem(TOKEN_KEY);
-    folderCache = null;
+    localStorage.removeItem(VERIFIER_KEY);
+    localStorage.removeItem(STATE_KEY);
+    folderCache = null; dirCache.clear();
   },
 
-  async list() {
-    const folder = await findFolder();
-    const q = encodeURIComponent(`'${folder}' in parents and trashed=false`);
+  async list(folderId) {
+    const parent = folderId || await rootFolder();
+    const q = encodeURIComponent(`'${parent}' in parents and trashed=false`);
     const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)&orderBy=folder,name&pageSize=200`);
     const data = await res.json();
     return (data.files || []).map(f => ({
@@ -201,12 +445,95 @@ export const Drive = {
     }));
   },
 
-  async upload(name, text) {
-    const folder = await findFolder();
-    const existing = await findFile(name);
-    const { body, contentType } = multipartBody(
+  async search(query) {
+    const safe = String(query || '').replace(/'/g, "\\'").trim();
+    if (!safe) return [];
+    const q = encodeURIComponent(`name contains '${safe}' and trashed=false`);
+    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)&orderBy=folder,name&pageSize=60`);
+    const data = await res.json();
+    return (data.files || []).map(f => ({
+      id: f.id,
+      name: f.name,
+      dir: f.mimeType === 'application/vnd.google-apps.folder',
+      size: Number(f.size) || 0,
+      updatedAt: f.modifiedTime ? Date.parse(f.modifiedTime) : 0,
+      mimeType: f.mimeType,
+    }));
+  },
+
+  async ensureStructure() {
+    const root = await rootFolder();
+    const out = {};
+    for (const name of JARVIS_FOLDERS) {
+      if (name.includes('/')) {
+        const [a, b] = name.split('/');
+        const parent = out[a] || await ensureFolder(a, root);
+        out[a] = parent;
+        out[name] = await ensureFolder(b, parent);
+      } else {
+        out[name] = await ensureFolder(name, root);
+      }
+    }
+    return { root, folders: out };
+  },
+
+  /** Organize any loose existing files in Drive root into JARVIS STORAGE subfolders. */
+  async organizeExisting() {
+    const { folders } = await this.ensureStructure();
+    const q = encodeURIComponent(`'root' in parents and trashed=false and mimeType!='application/vnd.google-apps.folder'`);
+    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,mimeType,parents)&pageSize=100`);
+    const data = await res.json();
+    const files = data.files || [];
+    let moved = 0;
+    for (const f of files) {
+      const targetName = classifyFileFolder(f.name, f.mimeType);
+      const targetId = folders[targetName];
+      if (!targetId) continue;
+      try {
+        await apiFetch(`${API}/files/${encodeURIComponent(f.id)}?addParents=${encodeURIComponent(targetId)}&removeParents=root&fields=id`, {
+          method: 'PATCH',
+        });
+        moved++;
+      } catch { /* skip protected/shared files */ }
+    }
+    return { scanned: files.length, moved };
+  },
+
+  async createFolder(name, parentId) {
+    const parent = parentId || await rootFolder();
+    const res = await apiFetch(`${API}/files?fields=id,name,mimeType`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parent] }),
+    });
+    return res.json();
+  },
+
+  async upload(name, text, parentId) {
+    const folder = parentId || await rootFolder();
+    const existing = await findFile(name, folder);
+    const { body, contentType } = multipartTextBody(
       existing ? { name: String(name) } : { name: String(name), parents: [folder] },
       text
+    );
+    const url = existing
+      ? `${UPLOAD}/files/${existing.id}?uploadType=multipart&fields=id,name,size,modifiedTime`
+      : `${UPLOAD}/files?uploadType=multipart&fields=id,name,size,modifiedTime`;
+    const res = await apiFetch(url, {
+      method: existing ? 'PATCH' : 'POST',
+      headers: { 'Content-Type': contentType },
+      body,
+    });
+    return res.json();
+  },
+
+  async uploadBinary(name, uint8Bytes, mimeType = 'application/octet-stream', parentId = null) {
+    const folder = parentId || await rootFolder();
+    const existing = await findFile(name, folder);
+    const { body, contentType } = multipartBinaryBlob(
+      existing ? { name: String(name) } : { name: String(name), parents: [folder] },
+      uint8Bytes,
+      mimeType
     );
     const url = existing
       ? `${UPLOAD}/files/${existing.id}?uploadType=multipart&fields=id,name,size,modifiedTime`
@@ -224,8 +551,19 @@ export const Drive = {
     return res.text();
   },
 
+  async downloadBytes(id) {
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?alt=media`);
+    const buf = await res.arrayBuffer();
+    return new Uint8Array(buf);
+  },
+
   async remove(id) {
     await apiFetch(`${API}/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
     return true;
+  },
+
+  async info() {
+    const res = await apiFetch(`${API}/about?fields=user(displayName,emailAddress),storageQuota(limit,usage,usageInDrive)`);
+    return res.json();
   },
 };

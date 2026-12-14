@@ -1,35 +1,42 @@
 package com.jarvis.agent;
 
+import android.Manifest;
+import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.pm.PackageManager;
+import android.net.Uri;
 import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Environment;
+import android.os.StatFs;
+import android.provider.Settings;
+import android.util.Base64;
 import android.webkit.JavascriptInterface;
+import androidx.core.app.ActivityCompat;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.FileReader;
 import java.util.Locale;
 
 /**
- * Real device telemetry for the Android APK.
- *
- * The web HUD calls window.JarvisNative.read() and receives JSON:
- *   {"cpuLoad": 12.4, "gpuLoad": 8.0, "tempC": 38.2, "tempSource": "battery"}
- * Any value that cannot be read on the device is returned as null.
- *
- * Install (after `npx cap add android`), in
- * android/app/src/main/java/com/jarvis/agent/MainActivity.java:
- *
- *   getBridge().getWebView().addJavascriptInterface(
- *       new JarvisNative(this), "JarvisNative");
+ * Native Android bridge for JARVIS AI:
+ * - Real CPU / GPU / battery & thermal telemetry
+ * - Real Mobile Storage browser, permissions & file transfer
+ * - External browser OAuth launcher & safe double-back app exit
  */
 public class JarvisNative {
     private final Context ctx;
+    private final Activity activity;
     private long lastCpuTotal = -1;
     private long lastCpuIdle = -1;
 
     public JarvisNative(Context context) {
+        this.activity = (context instanceof Activity) ? (Activity) context : null;
         this.ctx = context.getApplicationContext();
     }
 
@@ -51,21 +58,54 @@ public class JarvisNative {
 
     /* ================= MOBILE STORAGE BRIDGE ================= */
 
-    /** True when the app may list the phone's shared storage. */
     @JavascriptInterface
     public String storageState() {
-        boolean all = true;
+        boolean all = false;
         try {
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                all = android.os.Environment.isExternalStorageManager();
+            if (Build.VERSION.SDK_INT >= 30) {
+                all = Environment.isExternalStorageManager();
             } else {
-                all = ctx.checkSelfPermission(android.Manifest.permission.READ_EXTERNAL_STORAGE)
-                        == android.content.pm.PackageManager.PERMISSION_GRANTED;
+                all = ctx.checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                        == PackageManager.PERMISSION_GRANTED;
             }
         } catch (Exception ignored) { }
-        File root = android.os.Environment.getExternalStorageDirectory();
+        File root = Environment.getExternalStorageDirectory();
+        String rootPath = root != null ? root.getAbsolutePath() : "/storage/emulated/0";
+        long totalBytes = 0;
+        long freeBytes = 0;
+        try {
+            StatFs sf = new StatFs(rootPath);
+            totalBytes = sf.getTotalBytes();
+            freeBytes = sf.getAvailableBytes();
+        } catch (Exception ignored) { }
         return "{\"ok\":true,\"allFiles\":" + all
-                + ",\"root\":\"" + esc(root != null ? root.getAbsolutePath() : "/storage/emulated/0") + "\"}";
+                + ",\"root\":\"" + esc(rootPath) + "\""
+                + ",\"totalBytes\":" + totalBytes
+                + ",\"freeBytes\":" + freeBytes + "}";
+    }
+
+    /** Request phone storage permission safely without crashing the activity. */
+    @JavascriptInterface
+    public boolean requestStoragePermission() {
+        try {
+            if (Build.VERSION.SDK_INT >= 30) {
+                return openAllFilesSettings();
+            }
+            if (activity != null) {
+                activity.runOnUiThread(() -> ActivityCompat.requestPermissions(
+                        activity,
+                        new String[]{
+                                Manifest.permission.READ_EXTERNAL_STORAGE,
+                                Manifest.permission.WRITE_EXTERNAL_STORAGE
+                        },
+                        1002
+                ));
+                return true;
+            }
+            return openAllFilesSettings();
+        } catch (Exception e) {
+            return false;
+        }
     }
 
     /** Open the system screen where the user allows "All files access". */
@@ -73,13 +113,36 @@ public class JarvisNative {
     public boolean openAllFilesSettings() {
         try {
             Intent i;
-            if (android.os.Build.VERSION.SDK_INT >= 30) {
-                i = new Intent(android.provider.Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
-                i.setData(android.net.Uri.parse("package:" + ctx.getPackageName()));
+            if (Build.VERSION.SDK_INT >= 30) {
+                i = new Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION);
+                i.setData(Uri.parse("package:" + ctx.getPackageName()));
+                if (i.resolveActivity(ctx.getPackageManager()) == null) {
+                    i = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                }
             } else {
-                i = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
-                i.setData(android.net.Uri.parse("package:" + ctx.getPackageName()));
+                i = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                i.setData(Uri.parse("package:" + ctx.getPackageName()));
             }
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            ctx.startActivity(i);
+            return true;
+        } catch (Exception e) {
+            try {
+                Intent fallback = new Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION);
+                fallback.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(fallback);
+                return true;
+            } catch (Exception ignored) {
+                return false;
+            }
+        }
+    }
+
+    /** Open a URL in the device browser (used for real Google Drive OAuth). */
+    @JavascriptInterface
+    public boolean openExternal(String url) {
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(String.valueOf(url)));
             i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
             ctx.startActivity(i);
             return true;
@@ -88,35 +151,46 @@ public class JarvisNative {
         }
     }
 
+    /** Exit app when double-back is confirmed in JS. */
+    @JavascriptInterface
+    public void exitApp() {
+        if (activity != null) {
+            activity.runOnUiThread(() -> {
+                try { activity.finish(); } catch (Exception ignored) { }
+            });
+        }
+    }
+
     /** List one folder as JSON: files and directories with size and mtime. */
     @JavascriptInterface
     public String listDir(String path) {
         try {
             File dir = (path == null || path.trim().isEmpty())
-                    ? android.os.Environment.getExternalStorageDirectory()
+                    ? Environment.getExternalStorageDirectory()
                     : new File(path);
             if (!dir.exists() || !dir.isDirectory()) {
                 return "{\"ok\":false,\"error\":\"Folder not found\"}";
             }
             File[] items = dir.listFiles();
+            if (items == null) {
+                return "{\"ok\":false,\"error\":\"Permission required to read this folder.\"}";
+            }
             StringBuilder sb = new StringBuilder(4096);
             sb.append("{\"ok\":true,\"path\":\"").append(esc(dir.getAbsolutePath())).append("\",\"entries\":[");
-            if (items != null) {
-                java.util.Arrays.sort(items, (a, b) -> {
-                    if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
-                    return a.getName().compareToIgnoreCase(b.getName());
-                });
-                boolean first = true;
-                for (File f : items) {
-                    if (!first) sb.append(',');
-                    first = false;
-                    sb.append("{\"name\":\"").append(esc(f.getName()))
-                      .append("\",\"path\":\"").append(esc(f.getAbsolutePath()))
-                      .append("\",\"dir\":").append(f.isDirectory())
-                      .append(",\"size\":").append(f.isDirectory() ? 0 : f.length())
-                      .append(",\"mtime\":").append(f.lastModified())
-                      .append('}');
-                }
+            java.util.Arrays.sort(items, (a, b) -> {
+                if (a.isDirectory() != b.isDirectory()) return a.isDirectory() ? -1 : 1;
+                return a.getName().compareToIgnoreCase(b.getName());
+            });
+            boolean first = true;
+            for (File f : items) {
+                if (!first) sb.append(',');
+                first = false;
+                sb.append("{\"name\":\"").append(esc(f.getName()))
+                  .append("\",\"path\":\"").append(esc(f.getAbsolutePath()))
+                  .append("\",\"dir\":").append(f.isDirectory())
+                  .append(",\"size\":").append(f.isDirectory() ? 0 : f.length())
+                  .append(",\"mtime\":").append(f.lastModified())
+                  .append('}');
             }
             sb.append("]}");
             return sb.toString();
@@ -125,7 +199,7 @@ public class JarvisNative {
         }
     }
 
-    /** Read a small text file for the in-app preview (max 512 KB). */
+    /** Read a small text file for in-app preview (max 512 KB). */
     @JavascriptInterface
     public String readTextFile(String path) {
         try {
@@ -139,6 +213,48 @@ public class JarvisNative {
             while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
             r.close();
             return "{\"ok\":true,\"text\":\"" + esc(sb.toString()) + "\"}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
+        }
+    }
+
+    /** Read any mobile file as Base64 for uploading to Google Drive (max 12 MB). */
+    @JavascriptInterface
+    public String readFileBase64(String path) {
+        try {
+            File f = new File(path);
+            if (!f.exists() || !f.isFile()) return "{\"ok\":false,\"error\":\"File not found\"}";
+            if (f.length() > 12582912) return "{\"ok\":false,\"error\":\"File exceeds 12 MB direct upload limit\"}";
+            byte[] data = new byte[(int) f.length()];
+            try (FileInputStream fis = new FileInputStream(f)) {
+                int off = 0;
+                while (off < data.length) {
+                    int n = fis.read(data, off, data.length - off);
+                    if (n < 0) break;
+                    off += n;
+                }
+            }
+            String b64 = Base64.encodeToString(data, Base64.NO_WRAP);
+            return "{\"ok\":true,\"name\":\"" + esc(f.getName()) + "\",\"size\":" + data.length + ",\"base64\":\"" + b64 + "\"}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
+        }
+    }
+
+    /** Save a Base64 file from Google Drive into the phone's Download folder. */
+    @JavascriptInterface
+    public String writeDownloadBase64(String fileName, String base64) {
+        try {
+            String safe = String.valueOf(fileName == null ? "file" : fileName).replaceAll("[\\\\/:*?\"<>|]", "_");
+            if (safe.trim().isEmpty()) safe = "download.bin";
+            File dl = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS);
+            if (!dl.exists()) dl.mkdirs();
+            File out = new File(dl, safe);
+            byte[] bytes = Base64.decode(base64, Base64.DEFAULT);
+            try (FileOutputStream fos = new FileOutputStream(out)) {
+                fos.write(bytes);
+            }
+            return "{\"ok\":true,\"path\":\"" + esc(out.getAbsolutePath()) + "\"}";
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
         }
@@ -215,7 +331,6 @@ public class JarvisNative {
                 if (text == null) continue;
                 String first = text.trim().split("\\s+")[0];
                 double v = Double.parseDouble(first);
-                // Adreno "gpubusy" reports "busy total" instead of a percent.
                 if (path.endsWith("gpubusy")) {
                     String[] two = text.trim().split("\\s+");
                     if (two.length >= 2) {
@@ -226,20 +341,16 @@ public class JarvisNative {
                     continue;
                 }
                 return clamp(v <= 100 ? v : v / 10.0);
-            } catch (Exception ignored) {
-                // Try the next driver path.
-            }
+            } catch (Exception ignored) { }
         }
         return null;
     }
 
-    /** Reads a temperature in Celsius from a sysfs file, or null. */
     private static Double readTempFile(String path) {
         try (BufferedReader r = new BufferedReader(new FileReader(path))) {
             String text = r.readLine();
             if (text == null) return null;
             double v = Double.parseDouble(text.trim());
-            // Most kernels report millidegrees; a few report tenths or degrees.
             double c;
             if (Math.abs(v) > 1000) c = v / 1000.0;
             else if (Math.abs(v) > 200) c = v / 10.0;
@@ -251,11 +362,6 @@ public class JarvisNative {
         }
     }
 
-    /**
-     * Device temperature: the hottest readable thermal zone, then the battery
-     * sensor. The battery sensor is available on virtually every phone and is
-     * the fallback when SELinux hides /sys/class/thermal from apps.
-     */
     private String[] temperatureC() {
         double best = -1000;
         String source = "";
@@ -294,9 +400,7 @@ public class JarvisNative {
                     return new String[]{ String.format(Locale.US, "%.1f", tenths / 10.0), "battery" };
                 }
             }
-        } catch (Exception ignored) {
-            // No battery temperature either.
-        }
+        } catch (Exception ignored) { }
         return null;
     }
 }

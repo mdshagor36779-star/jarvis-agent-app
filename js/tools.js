@@ -4,8 +4,8 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-14-4';
-import { Vault } from './vault.js?v=2026-12-14-4';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-14-7';
+import { Vault } from './vault.js?v=2026-12-14-7';
 
 // Tells the app to back the vault up to the account / Drive after a change.
 const notifyVault = () => { try { if (typeof window !== 'undefined') window.__jarvisVaultChanged?.(); } catch { /* ignore */ } };

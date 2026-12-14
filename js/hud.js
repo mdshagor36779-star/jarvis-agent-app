@@ -6,12 +6,16 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-14-4';
+import { Store } from './store.js?v=2026-12-14-7';
 
 export const HUD = {
   initLayoutScaling() {
+    if (window.__jarvisScalingInit) return;
+    window.__jarvisScalingInit = true;
     const H = 715;
     let maxH = { p: 0, l: 0 };
+    let lastW = 0;
+    let lastH = 0;
     let queued = false;
     const measure = () => {
       queued = false;
@@ -20,18 +24,18 @@ export const HUD = {
       const h = Math.round(vv ? vv.height : window.innerHeight);
       const k = w > h ? 'l' : 'p';
       maxH[k] = Math.max(maxH[k], h, window.innerHeight);
-      const s = Math.max(0.8, Math.min(1.45, Math.min(w / 360, maxH[k] / H)));
       const root = document.documentElement;
-      root.style.setProperty('--s', s.toFixed(3));
-      root.style.setProperty('--vh', (h / 100) + 'px');
+      // Only update --s and --vh when width or max height grows (never on keyboard slide-up),
+      // preventing full-DOM style recalculations that delay the soft keyboard.
+      if (w !== lastW || maxH[k] > lastH) {
+        const s = Math.max(0.8, Math.min(1.45, Math.min(w / 360, maxH[k] / H)));
+        root.style.setProperty('--s', s.toFixed(3));
+        root.style.setProperty('--vh', (maxH[k] / 100) + 'px');
+        lastW = w;
+        lastH = maxH[k];
+      }
       root.style.setProperty('--app-h', h + 'px');
-      // Prevent stuck scroll after keyboard close.
-      const sc = document.scrollingElement || document.documentElement;
-      if (sc && sc.scrollTop) sc.scrollTop = 0;
-      if (window.scrollY) window.scrollTo(0, 0);
     };
-    // The on-screen keyboard fires many visualViewport resize events while it
-    // animates; coalescing them keeps typing responsive.
     const fit = () => {
       if (queued) return;
       queued = true;
@@ -41,27 +45,24 @@ export const HUD = {
     window.addEventListener('resize', fit);
     if (window.visualViewport) {
       window.visualViewport.addEventListener('resize', fit);
-      window.visualViewport.addEventListener('scroll', fit);
     }
     window.addEventListener('orientationchange', () => {
       maxH = { p: 0, l: 0 };
+      lastW = 0;
+      lastH = 0;
       setTimeout(fit, 280);
     });
     const resetScroll = () => {
-      window.scrollTo(0, 0);
+      if (window.scrollY) window.scrollTo(0, 0);
       const sc = document.scrollingElement || document.documentElement;
-      if (sc) sc.scrollTop = 0;
-      document.body.scrollTop = 0;
+      if (sc && sc.scrollTop) sc.scrollTop = 0;
     };
-    document.addEventListener('focusout', () => setTimeout(resetScroll, 80));
-    document.addEventListener('focusin', () => setTimeout(resetScroll, 120));
-    if (window.visualViewport) {
-      window.visualViewport.addEventListener('resize', () => setTimeout(resetScroll, 60));
-    }
+    document.addEventListener('focusout', () => setTimeout(resetScroll, 90));
   },
 
   initRain(canvas) {
-    if (!canvas || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    if (!canvas || canvas.dataset.rainReady || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    canvas.dataset.rainReady = '1';
     const ctx = canvas.getContext('2d');
     let W = 0, H = 0, cols = [], sc = 1, fs = 12, lh = 16, last = 0;
 
@@ -96,9 +97,9 @@ export const HUD = {
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const cw = Math.round(w * dpr);
       const ch = Math.round(h * dpr);
-      // Only reallocate the canvas when the size really changed (a keyboard
-      // resize used to reallocate it dozens of times per second).
-      if (canvas.width !== cw || canvas.height !== ch) {
+      // Only grow/reallocate the canvas when width changes or height increases;
+      // shrinking height when the keyboard opens will not reallocate GPU memory.
+      if (canvas.width !== cw || ch > canvas.height) {
         canvas.width = cw;
         canvas.height = ch;
         ctx.setTransform(dpr, 0, 0, dpr, 0, 0);

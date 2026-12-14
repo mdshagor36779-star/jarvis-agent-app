@@ -18,7 +18,8 @@
   --sab: env(safe-area-inset-bottom, 0px);
   --sal: env(safe-area-inset-left, 0px);
   --sar: env(safe-area-inset-right, 0px);
-  --app-h: calc(var(--vh, 1vh) * 100);
+  --app-h: 100vh;
+  --app-h: 100dvh;
 }
 
 * {

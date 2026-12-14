@@ -73,6 +73,10 @@ jobs:
               "android.permission.FOREGROUND_SERVICE_MICROPHONE",
               "android.permission.WAKE_LOCK",
               "android.permission.READ_EXTERNAL_STORAGE",
+              "android.permission.WRITE_EXTERNAL_STORAGE",
+              "android.permission.READ_MEDIA_IMAGES",
+              "android.permission.READ_MEDIA_VIDEO",
+              "android.permission.READ_MEDIA_AUDIO",
               "android.permission.MANAGE_EXTERNAL_STORAGE"
             ];
             const additions = perms
@@ -84,14 +88,17 @@ jobs:
             }
             if (!xml.includes("JarvisForegroundService")) {
               xml = xml.replace("</application>",
-                `    <service
-          android:name=".JarvisForegroundService"
-          android:exported="false"
-          android:foregroundServiceType="microphone" />
-          </application>`);
+                `    <service\n          android:name=".JarvisForegroundService"\n          android:exported="false"\n          android:foregroundServiceType="microphone" />\n    </application>`);
             }
             if (!xml.includes("requestLegacyExternalStorage")) {
               xml = xml.replace("<application", "<application android:requestLegacyExternalStorage=\"true\"");
+            }
+            if (!xml.includes("windowSoftInputMode")) {
+              xml = xml.replace("<activity", "<activity android:windowSoftInputMode=\"adjustResize\"");
+            }
+            if (!xml.includes("oauth2redirect")) {
+              xml = xml.replace("</activity>",
+                `    <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="com.jarvis.agent" android:host="oauth2redirect" />\n            </intent-filter>\n        </activity>`);
             }
             fs.writeFileSync(process.argv[1], xml);
           ' "$MANIFEST"
@@ -132,10 +139,7 @@ jobs:
                        .setSmallIcon(android.R.drawable.ic_btn_speak_now)
                        .setOngoing(true);
                       startForeground(101, b.build());
-                  } catch (Exception ignored) {
-                      // If the OS refuses the foreground notification, the
-                      // service still does no harm.
-                  }
+                  } catch (Exception ignored) { }
               }
 
               @Override
@@ -151,46 +155,89 @@ jobs:
           cat << 'EOF' > android/app/src/main/java/com/jarvis/agent/MainActivity.java
           package com.jarvis.agent;
 
-          import android.Manifest;
           import android.content.Intent;
-          import android.content.pm.PackageManager;
+          import android.graphics.Color;
+          import android.net.Uri;
           import android.os.Build;
           import android.os.Bundle;
           import android.os.Handler;
           import android.os.Looper;
-          import androidx.core.app.ActivityCompat;
-          import androidx.core.content.ContextCompat;
+          import android.webkit.WebView;
+          import androidx.activity.OnBackPressedCallback;
           import com.getcapacitor.BridgeActivity;
 
           public class MainActivity extends BridgeActivity {
-              private static final int REQ_RECORD_AUDIO = 1001;
+              private String pendingOAuthUrl = null;
+              private boolean bridgeAttached = false;
 
               @Override
               public void onCreate(Bundle savedInstanceState) {
                   super.onCreate(savedInstanceState);
+                  try {
+                      getWindow().getDecorView().setBackgroundColor(Color.parseColor("#02060d"));
+                  } catch (Exception ignored) { }
+
+                  getOnBackPressedDispatcher().addCallback(this, new OnBackPressedCallback(true) {
+                      @Override
+                      public void handleOnBackPressed() {
+                          dispatchBackToJs();
+                      }
+                  });
+
                   attachNativeBridge();
                   startKeepAlive();
-                  if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
-                          != PackageManager.PERMISSION_GRANTED) {
-                      ActivityCompat.requestPermissions(
-                          this,
-                          new String[]{Manifest.permission.RECORD_AUDIO},
-                          REQ_RECORD_AUDIO
-                      );
+                  handleOAuthIntent(getIntent());
+              }
+
+              @Override
+              protected void onNewIntent(Intent intent) {
+                  super.onNewIntent(intent);
+                  setIntent(intent);
+                  handleOAuthIntent(intent);
+              }
+
+              private void handleOAuthIntent(Intent intent) {
+                  if (intent == null) return;
+                  Uri data = intent.getData();
+                  if (data == null) return;
+                  String url = data.toString();
+                  if (url.startsWith("com.jarvis.agent://oauth2redirect") || url.startsWith("com.jarvis.agent:/oauth2redirect")) {
+                      pendingOAuthUrl = url;
+                      deliverPendingOAuth();
                   }
               }
 
-              /** The bridge can be created a moment after onCreate. Retry until
-               *  the WebView exists, then expose real CPU/GPU/temperature. */
-              private void attachNativeBridge() {
+              private void deliverPendingOAuth() {
+                  if (pendingOAuthUrl == null) return;
                   try {
                       if (getBridge() != null && getBridge().getWebView() != null) {
-                          getBridge().getWebView().addJavascriptInterface(
-                              new JarvisNative(this), "JarvisNative");
+                          final String url = pendingOAuthUrl;
+                          pendingOAuthUrl = null;
+                          String safe = url.replace("\\", "\\\\").replace("'", "\\'");
+                          getBridge().getWebView().evaluateJavascript(
+                              "if(window.__jarvisOAuthCallback){window.__jarvisOAuthCallback('" + safe + "');}",
+                              null
+                          );
                           return;
                       }
                   } catch (Exception ignored) { }
-                  new Handler(Looper.getMainLooper()).postDelayed(this::attachNativeBridge, 150);
+                  new Handler(Looper.getMainLooper()).postDelayed(this::deliverPendingOAuth, 250);
+              }
+
+              private void attachNativeBridge() {
+                  try {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          WebView wv = getBridge().getWebView();
+                          wv.setBackgroundColor(Color.parseColor("#02060d"));
+                          if (!bridgeAttached) {
+                              wv.addJavascriptInterface(new JarvisNative(this), "JarvisNative");
+                              bridgeAttached = true;
+                          }
+                          deliverPendingOAuth();
+                          return;
+                      }
+                  } catch (Exception ignored) { }
+                  new Handler(Looper.getMainLooper()).postDelayed(this::attachNativeBridge, 120);
               }
 
               private void startKeepAlive() {
@@ -202,25 +249,49 @@ jobs:
               }
 
               @Override
-              public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
-                  super.onRequestPermissionsResult(requestCode, permissions, grantResults);
-                  if (requestCode == REQ_RECORD_AUDIO
-                          && grantResults.length > 0
-                          && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
-                      startKeepAlive();
-                  }
-              }
-
-              @Override
               public void onResume() {
                   super.onResume();
                   attachNativeBridge();
+                  try {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          getBridge().getWebView().resumeTimers();
+                      }
+                  } catch (Exception ignored) { }
               }
 
               @Override
               public void onPause() {
-                  // Keep the WebView running so a live call and background
-                  // listening do not stop when the user opens another app.
+                  // MUST call super.onPause() so Android never throws
+                  // SuperNotCalledException when permission dialogs or browser open.
+                  super.onPause();
+                  try {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          getBridge().getWebView().resumeTimers();
+                      }
+                  } catch (Exception ignored) { }
+              }
+
+              private void dispatchBackToJs() {
+                  try {
+                      if (getBridge() != null && getBridge().getWebView() != null) {
+                          getBridge().getWebView().evaluateJavascript(
+                              "(function(){try{return !!(window.__jarvisBack&&window.__jarvisBack());}catch(e){return false;}})()",
+                              value -> {
+                                  if ("false".equals(String.valueOf(value))) {
+                                      finish();
+                                  }
+                              }
+                          );
+                          return;
+                      }
+                  } catch (Exception ignored) { }
+                  finish();
+              }
+
+              @Override
+              @SuppressWarnings("deprecation")
+              public void onBackPressed() {
+                  dispatchBackToJs();
               }
           }
           EOF
