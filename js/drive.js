@@ -43,6 +43,7 @@ const JARVIS_FOLDERS = [
 
 let folderCache = null;
 const dirCache = new Map();
+const listCache = new Map();
 const oauthListeners = new Set();
 
 function readJson(key, fallback) {
@@ -264,17 +265,27 @@ async function authHeaders(extra = {}) {
   return { Authorization: 'Bearer ' + token, ...extra };
 }
 
+async function fetchWithTimeout(url, opts = {}, ms = 20000) {
+  const ctrl = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = ctrl ? setTimeout(() => { try { ctrl.abort(); } catch {} }, ms) : null;
+  try {
+    return await fetch(url, { ...opts, signal: ctrl ? ctrl.signal : opts.signal });
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}
+
 async function apiFetch(url, opts = {}) {
-  let res = await fetch(url, { ...opts, headers: await authHeaders(opts.headers || {}) });
+  let res = await fetchWithTimeout(url, { ...opts, headers: await authHeaders(opts.headers || {}) }, 25000);
   if (res.status === 401) {
     const refreshed = await refreshAccessTokenIfPossible();
     if (refreshed) {
-      res = await fetch(url, { ...opts, headers: await authHeaders(opts.headers || {}) });
+      res = await fetchWithTimeout(url, { ...opts, headers: await authHeaders(opts.headers || {}) }, 25000);
     }
   }
   if (res.status === 401) {
     localStorage.removeItem(TOKEN_KEY);
-    throw new Error('Google Drive session expired. Sign in again.');
+    throw new Error('Google Drive session expired. Please sign in again.');
   }
   if (!res.ok) {
     let detail = '';
@@ -284,29 +295,53 @@ async function apiFetch(url, opts = {}) {
   return res;
 }
 
+const folderInflight = new Map();
+
 async function ensureFolder(name, parentId) {
-  const key = (parentId || 'root') + ':' + name;
+  const key = (parentId || 'root') + ':' + String(name);
   if (dirCache.has(key)) return dirCache.get(key);
-  const q = encodeURIComponent(`name='${String(name).replace(/'/g, "\\'")}' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${parentId || 'root'}' in parents`);
-  const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name)&spaces=drive&pageSize=5`);
-  const data = await res.json();
-  let id = data.files?.[0]?.id;
-  if (!id) {
-    const created = await apiFetch(`${API}/files?fields=id`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, mimeType: 'application/vnd.google-apps.folder', parents: [parentId || 'root'] }),
-    });
-    id = (await created.json()).id;
-  }
-  dirCache.set(key, id);
-  return id;
+  if (folderInflight.has(key)) return folderInflight.get(key);
+  const p = (async () => {
+    const safeName = String(name).replace(/'/g, "\\'");
+    const q = encodeURIComponent(`name='${safeName}' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${parentId || 'root'}' in parents`);
+    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,createdTime)&spaces=drive&orderBy=createdTime&pageSize=10`);
+    const data = await res.json();
+    const files = (Array.isArray(data.files) ? data.files : []).filter(f => f && f.id);
+    // Reuse oldest existing folder to avoid duplicates.
+    let id = files[0]?.id;
+    if (!id) {
+      const created = await apiFetch(`${API}/files?fields=id,name`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parentId || 'root'] }),
+      });
+      id = (await created.json()).id;
+      // Re-check once to handle race-created duplicates; keep oldest.
+      try {
+        const res2 = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,createdTime)&spaces=drive&orderBy=createdTime&pageSize=10`);
+        const data2 = await res2.json();
+        const files2 = (Array.isArray(data2.files) ? data2.files : []).filter(f => f && f.id);
+        if (files2[0]?.id) id = files2[0].id;
+      } catch {}
+    }
+    dirCache.set(key, id);
+    try { listCache.delete('list:' + (parentId || 'root')); } catch {}
+    return id;
+  })().finally(() => { folderInflight.delete(key); });
+  folderInflight.set(key, p);
+  return p;
 }
 
+let rootInflight = null;
 async function rootFolder() {
   if (folderCache) return folderCache;
-  folderCache = await ensureFolder(FOLDER_NAME, 'root');
-  return folderCache;
+  if (rootInflight) return rootInflight;
+  rootInflight = (async () => {
+    const id = await ensureFolder(FOLDER_NAME, 'root');
+    folderCache = id;
+    return id;
+  })().finally(() => { rootInflight = null; });
+  return rootInflight;
 }
 
 async function findFile(name, parentId) {
@@ -490,12 +525,15 @@ export const Drive = {
     folderCache = null; dirCache.clear();
   },
 
-  async list(folderId) {
+  async list(folderId, { force = false } = {}) {
     const parent = folderId || await rootFolder();
+    const key = 'list:' + parent;
+    const cached = listCache.get(key);
+    if (!force && cached && (Date.now() - cached.at) < 30000) return cached.items;
     const q = encodeURIComponent(`'${parent}' in parents and trashed=false`);
     const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)&orderBy=folder,name&pageSize=200`);
     const data = await res.json();
-    return (data.files || []).map(f => ({
+    const raw = (data.files || []).map(f => ({
       id: f.id,
       name: f.name,
       dir: f.mimeType === 'application/vnd.google-apps.folder',
@@ -503,6 +541,17 @@ export const Drive = {
       updatedAt: f.modifiedTime ? Date.parse(f.modifiedTime) : 0,
       mimeType: f.mimeType,
     }));
+    // Hide duplicate folders (same name) caused by earlier race conditions.
+    const seen = new Set();
+    const items = raw.filter(f => {
+      if (!f.dir) return true;
+      const k = f.name.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    listCache.set(key, { at: Date.now(), items });
+    return items;
   },
 
   async search(query) {
@@ -521,20 +570,38 @@ export const Drive = {
     }));
   },
 
-  async ensureStructure() {
-    const root = await rootFolder();
-    const out = {};
-    for (const name of JARVIS_FOLDERS) {
-      if (name.includes('/')) {
+  _structurePromise: null,
+  _structureReadyAt: 0,
+  async ensureStructure({ onProgress, force = false } = {}) {
+    const now = Date.now();
+    if (!force && this._structureReadyAt && (now - this._structureReadyAt) < 10 * 60 * 1000 && folderCache) {
+      return { root: folderCache, folders: this._lastFolders || {} };
+    }
+    if (this._structurePromise) return this._structurePromise;
+    this._structurePromise = (async () => {
+      const root = await rootFolder();
+      const out = {};
+      const top = [...new Set(JARVIS_FOLDERS.map(n => n.split('/')[0]))];
+      let done = 0;
+      const total = JARVIS_FOLDERS.length;
+      for (const name of top) {
+        out[name] = await ensureFolder(name, root);
+        done++;
+        try { onProgress?.({ done, total, name }); } catch {}
+      }
+      for (const name of JARVIS_FOLDERS.filter(n => n.includes('/'))) {
         const [a, b] = name.split('/');
         const parent = out[a] || await ensureFolder(a, root);
         out[a] = parent;
         out[name] = await ensureFolder(b, parent);
-      } else {
-        out[name] = await ensureFolder(name, root);
+        done++;
+        try { onProgress?.({ done, total, name }); } catch {}
       }
-    }
-    return { root, folders: out };
+      this._structureReadyAt = Date.now();
+      this._lastFolders = out;
+      return { root, folders: out };
+    })().finally(() => { this._structurePromise = null; });
+    return this._structurePromise;
   },
 
   /** Organize any loose existing files in Drive root into JARVIS STORAGE subfolders. */

@@ -1181,3 +1181,46 @@ main.app {
 @media (min-width: 700px) {
   main.app { max-width: calc(620px * var(--s, 1)); }
 }
+
+/* Storage connecting/loading panel */
+.jarvis-loading[hidden]{display:none !important;}
+.jarvis-loading{
+  position:fixed; inset:0; z-index:12000;
+  display:flex; align-items:center; justify-content:center;
+  background:rgba(1,8,14,.62);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  padding:20px;
+}
+.jarvis-loading-card{
+  width:min(92vw,420px);
+  border:1px solid rgba(25,200,255,.35);
+  background:linear-gradient(180deg, rgba(8,34,50,.96), rgba(2,12,20,.96));
+  box-shadow:0 0 0 1px rgba(25,200,255,.08), 0 18px 50px rgba(0,0,0,.45);
+  border-radius:18px;
+  padding:22px 20px;
+  text-align:center;
+}
+.jarvis-loading-spin{
+  width:54px; height:54px; margin:2px auto 14px;
+  border-radius:50%;
+  border:3px solid rgba(25,200,255,.16);
+  border-top-color:#19c8ff;
+  border-right-color:#6ee7ff;
+  animation:jarvisSpin .9s linear infinite;
+  box-shadow:0 0 18px rgba(25,200,255,.25);
+}
+.jarvis-loading-title{
+  color:#d8fbff;
+  font-family:'Orbitron',sans-serif;
+  font-size:15px;
+  letter-spacing:.08em;
+  margin-bottom:8px;
+  text-transform:uppercase;
+}
+.jarvis-loading-sub{
+  color:#8fd6ea;
+  font-size:12px;
+  line-height:1.55;
+}
+@keyframes jarvisSpin{to{transform:rotate(360deg)}}

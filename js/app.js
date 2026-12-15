@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-17';
-import { AudioEngine } from './audio.js?v=2026-12-14-17';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-17';
-import { LiveTts } from './live-tts.js?v=2026-12-14-17';
+} from './store.js?v=2026-12-14-18';
+import { AudioEngine } from './audio.js?v=2026-12-14-18';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-18';
+import { LiveTts } from './live-tts.js?v=2026-12-14-18';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-17';
-import { HUD } from './hud.js?v=2026-12-14-17';
-import { Auth } from './auth.js?v=2026-12-14-17';
-import { VoiceID } from './voice-id.js?v=2026-12-14-17';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-17';
-import { Drive } from './drive.js?v=2026-12-14-17';
-import { ToolServer } from './tool-server.js?v=2026-12-14-17';
+} from './gemini-engine.js?v=2026-12-14-18';
+import { HUD } from './hud.js?v=2026-12-14-18';
+import { Auth } from './auth.js?v=2026-12-14-18';
+import { VoiceID } from './voice-id.js?v=2026-12-14-18';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-18';
+import { Drive } from './drive.js?v=2026-12-14-18';
+import { ToolServer } from './tool-server.js?v=2026-12-14-18';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2830,21 +2830,34 @@ function init() {
 
   const loadDriveFolder = async (folderId, label) => {
     fm.driveLoading = true; renderStorage();
+    const showStorageLoader = (title, sub) => {
+      const el = $('jarvisLoading'); if (!el) return;
+      if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = title || 'Connecting to storage...';
+      if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = sub || 'Please wait...';
+      el.hidden = false;
+    };
+    const hideStorageLoader = () => { const el=$('jarvisLoading'); if (el) el.hidden = true; };
     try {
       if (!folderId) {
-        const st = await Drive.ensureStructure();
+        const needsSetup = !Drive._structureReadyAt;
+        if (needsSetup) showStorageLoader('Connecting to storage...', 'Creating JARVIS storage folders and files. Please wait.');
+        const st = await Drive.ensureStructure({
+          onProgress: ({done,total,name}) => { if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = `Creating storage folders (${done}/${total}): ${name}`; }
+        });
+        if (needsSetup) hideStorageLoader();
         fm.driveRootId = st.root;
         fm.driveFolders = st.folders;
         folderId = st.root;
         fm.drivePath = [];
       }
       fm.driveFolderId = folderId;
-      fm.driveFiles = await Drive.list(folderId);
-      try { const info = await Drive.info(); fm.driveQuota = info?.storageQuota || null; fm.driveUser = info?.user || null; } catch {}
+      fm.driveFiles = await Drive.list(folderId, { force: !!label });
+      // Quota is non-critical; don't block UI on it.
+      Drive.info().then((info) => { fm.driveQuota = info?.storageQuota || null; fm.driveUser = info?.user || null; renderStorage(); }).catch(() => {});
     } catch (err) {
       toast(err.message || 'Could not load Drive.');
       fm.driveFiles = [];
-    } finally { fm.driveLoading = false; renderStorage(); }
+    } finally { fm.driveLoading = false; hideStorageLoader(); renderStorage(); }
   };
 
   const openStorage = (root) => {
@@ -2951,20 +2964,45 @@ function init() {
     }
   });
 
+  const showStorageLoader = (title, sub) => {
+    const el = $('jarvisLoading');
+    if (!el) return;
+    if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = title || 'Connecting to storage...';
+    if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = sub || 'Please wait...';
+    el.hidden = false;
+  };
+  const hideStorageLoader = () => { const el=$('jarvisLoading'); if (el) el.hidden = true; };
+
+  async function prepareDriveStorage(message) {
+    showStorageLoader('Connecting to storage...', message || 'Creating JARVIS storage folders and files. Please wait.');
+    try {
+      await Drive.ensureStructure({
+        onProgress: ({ done, total, name }) => {
+          if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = `Creating storage folders (${done}/${total}): ${name}`;
+        }
+      });
+      if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = 'Storage folders are ready.';
+    } finally {
+      setTimeout(hideStorageLoader, 350);
+    }
+  }
+
   // Listen for APK deep-link OAuth completion (MainActivity.onNewIntent)
   Drive.onOAuthEvent(async (res) => {
     if (!res.ok) {
+      hideStorageLoader();
       toast('Google Drive login error: ' + (res.error || 'cancelled'));
       return;
     }
-    toast('Google Drive linked! Organizing folders…');
+    toast('Google Drive connected.');
     openStorage('jarvis');
     try {
-      await Drive.ensureStructure();
-      const org = await Drive.organizeExisting();
-      if (org.moved > 0) toast(`Organized ${org.moved} Drive file(s) into JARVIS STORAGE.`);
-    } catch {}
-    loadDriveFolder(null);
+      await prepareDriveStorage('Connecting to storage and creating JARVIS folders/files. Please wait.');
+      loadDriveFolder(null);
+    } catch (e) {
+      hideStorageLoader();
+      toast(e?.message || 'Could not prepare Drive storage.');
+    }
   });
 
   // After returning from Google OAuth redirect (Web)
@@ -2973,7 +3011,9 @@ function init() {
     if (Drive.connected()) {
       toast('Google Drive connected.');
       openStorage('jarvis');
-      Drive.ensureStructure().then(() => Drive.organizeExisting()).catch(() => {});
+      prepareDriveStorage('Connecting to storage and creating JARVIS folders/files. Please wait.').then(() => {
+        loadDriveFolder(null);
+      }).catch(() => { hideStorageLoader(); });
     } else if (Drive.configured()) {
       openStorage('jarvis');
     }
@@ -3200,8 +3240,16 @@ function init() {
       const name = String(window.prompt('New folder name:') || '').trim();
       if (!name) return;
       if (fm.root === 'jarvis' && Drive.connected()) {
-        try { await Drive.createFolder(name, fm.driveFolderId || fm.driveRootId); await loadDriveFolder(fm.driveFolderId || null); toast('Folder created.'); }
+        const show = (t,m)=>{ const el=$('jarvisLoading'); if(!el) return; if($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent=t; if($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent=m; el.hidden=false; };
+        const hide = ()=>{ const el=$('jarvisLoading'); if(el) el.hidden=true; };
+        try {
+          show('Connecting to storage...', `Creating folder "${name}"...`);
+          await Drive.createFolder(name, fm.driveFolderId || fm.driveRootId);
+          await loadDriveFolder(fm.driveFolderId || null);
+          toast('Folder created.');
+        }
         catch (err) { toast(err.message || 'Could not create folder.'); }
+        finally { hide(); }
         return;
       }
       const res = Vault.mkdir(fm.path + '/' + name.replace(/[\/\\]/g, '_'));
@@ -3297,12 +3345,15 @@ function init() {
       return;
     }
     if (act === 'drive-organize') {
+      const show = (t, m)=>{ const el=$('jarvisLoading'); if(!el) return; if($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent=t; if($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent=m; el.hidden=false; };
+      const hide = ()=>{ const el=$('jarvisLoading'); if(el) el.hidden=true; };
       try {
-        toast('Organizing Google Drive files…');
+        show('Connecting to storage...', 'Organizing JARVIS storage folders and files. Please wait.');
         const res = await Drive.organizeExisting();
         toast(res.moved > 0 ? `Organized ${res.moved} file(s) into JARVIS folders.` : 'Drive folders are organized!');
-        loadDriveFolder(fm.driveFolderId || null);
+        await loadDriveFolder(fm.driveFolderId || null);
       } catch (err) { toast(err.message || 'Organize failed.'); }
+      finally { hide(); }
       return;
     }
     // ---- Google Drive ----
