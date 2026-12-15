@@ -337,7 +337,9 @@ jobs:
           import os, re, time
           gradle='android/app/build.gradle'
           s=open(gradle).read()
-          vcode=int(time.strftime('%y%m%d%H'))  # monotonic-ish
+          run = int(os.environ.get('GITHUB_RUN_NUMBER', '0') or 0)
+          # Always higher than old run-number builds AND old timestamp/hour builds.
+          vcode=int(time.strftime('%y%m%d')) * 1000 + (run % 1000)
           vname=time.strftime('%Y.%m.%d-%H%M')
           s=re.sub(r'versionCode\s+\d+', f'versionCode {vcode}', s, count=1)
           s=re.sub(r'versionName\s+"[^"]+"', f'versionName "{vname}"', s, count=1)
@@ -348,13 +350,21 @@ jobs:
       - name: Build Debug APK
         run: |
           mkdir -p ~/.android
-          if [ -n "${{ secrets.JARVIS_SIGN_KEY_PEM }}" ] && [ -n "${{ secrets.JARVIS_SIGN_CERT_PEM }}" ]; then
-            printf '%s\n' "${{ secrets.JARVIS_SIGN_KEY_PEM }}" > /tmp/jk.pem
-            printf '%s\n' "${{ secrets.JARVIS_SIGN_CERT_PEM }}" > /tmp/jc.pem
-            openssl pkcs12 -export -inkey /tmp/jk.pem -in /tmp/jc.pem -name androiddebugkey -passout pass:android -out ~/.android/debug.keystore
-            rm -f /tmp/jk.pem /tmp/jc.pem
-            echo "Loaded persistent signing keystore from secrets."
+          if [ -z "${{ secrets.JARVIS_SIGN_KEY_PEM }}" ] || [ -z "${{ secrets.JARVIS_SIGN_CERT_PEM }}" ]; then
+            echo "ERROR: Signing secrets JARVIS_SIGN_KEY_PEM / JARVIS_SIGN_CERT_PEM are missing."
+            echo "Refusing to build an APK that would not update the installed app."
+            exit 1
           fi
+          printf '%s\n' "${{ secrets.JARVIS_SIGN_KEY_PEM }}" > /tmp/jk.pem
+          printf '%s\n' "${{ secrets.JARVIS_SIGN_CERT_PEM }}" > /tmp/jc.pem
+          openssl pkcs12 -export -inkey /tmp/jk.pem -in /tmp/jc.pem -name androiddebugkey -passout pass:android -out ~/.android/debug.keystore
+          echo "Signing certificate fingerprint (SHA-256):"
+          openssl x509 -in /tmp/jc.pem -noout -fingerprint -sha256
+          # Some Capacitor/AGP setups read the project-local debug keystore instead of ~/.android.
+          mkdir -p android/app
+          cp ~/.android/debug.keystore android/app/debug.keystore
+          rm -f /tmp/jk.pem /tmp/jc.pem
+          echo "Loaded persistent signing keystore from secrets."
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug

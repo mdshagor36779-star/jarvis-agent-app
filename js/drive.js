@@ -527,6 +527,7 @@ export const Drive = {
   },
 
   connected() { return !!(currentToken() || currentTokenObj()?.refresh_token); },
+  classify(name, mimeType = '') { return classifyFileFolder(name, mimeType); },
 
   async trySilentConnect() {
     if (currentToken()) return true;
@@ -581,7 +582,7 @@ export const Drive = {
     const cached = listCache.get(key);
     if (!force && cached && (Date.now() - cached.at) < 120000) return cached.items;
     const q = encodeURIComponent(`'${parent}' in parents and trashed=false`);
-    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)&orderBy=folder,name&pageSize=200`);
+    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,createdTime,mimeType)&orderBy=folder,name&pageSize=200`);
     const data = await res.json();
     const raw = (data.files || []).map(f => ({
       id: f.id,
@@ -589,17 +590,20 @@ export const Drive = {
       dir: f.mimeType === 'application/vnd.google-apps.folder',
       size: Number(f.size) || 0,
       updatedAt: f.modifiedTime ? Date.parse(f.modifiedTime) : 0,
+      createdAt: f.createdTime ? Date.parse(f.createdTime) : 0,
       mimeType: f.mimeType,
     }));
-    // Hide duplicate folders (same name) caused by earlier race conditions.
+    // Keep the OLDEST duplicate folder — the same one ensureFolder() reuses.
+    // Earlier versions could keep a newer empty duplicate, so files looked missing.
     const seen = new Set();
-    const items = raw.filter(f => {
-      if (!f.dir) return true;
+    const keep = new Set();
+    for (const f of [...raw].filter(x => x.dir).sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))) {
       const k = f.name.toLowerCase();
-      if (seen.has(k)) return false;
+      if (seen.has(k)) continue;
       seen.add(k);
-      return true;
-    });
+      keep.add(f.id);
+    }
+    const items = raw.filter(f => !f.dir || keep.has(f.id));
     listCache.set(key, { at: Date.now(), items });
     return items;
   },
@@ -712,6 +716,7 @@ export const Drive = {
       headers: { 'Content-Type': contentType },
       body,
     });
+    listCache.delete('list:' + folder);
     return res.json();
   },
 
@@ -731,6 +736,7 @@ export const Drive = {
       headers: { 'Content-Type': contentType },
       body,
     });
+    listCache.delete('list:' + folder);
     return res.json();
   },
 

@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-20';
-import { AudioEngine } from './audio.js?v=2026-12-14-20';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-20';
-import { LiveTts } from './live-tts.js?v=2026-12-14-20';
+} from './store.js?v=2026-12-14-21';
+import { AudioEngine } from './audio.js?v=2026-12-14-21';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-21';
+import { LiveTts } from './live-tts.js?v=2026-12-14-21';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-20';
-import { HUD } from './hud.js?v=2026-12-14-20';
-import { Auth } from './auth.js?v=2026-12-14-20';
-import { VoiceID } from './voice-id.js?v=2026-12-14-20';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-20';
-import { Drive } from './drive.js?v=2026-12-14-20';
-import { ToolServer } from './tool-server.js?v=2026-12-14-20';
+} from './gemini-engine.js?v=2026-12-14-21';
+import { HUD } from './hud.js?v=2026-12-14-21';
+import { Auth } from './auth.js?v=2026-12-14-21';
+import { VoiceID } from './voice-id.js?v=2026-12-14-21';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-21';
+import { Drive } from './drive.js?v=2026-12-14-21';
+import { ToolServer } from './tool-server.js?v=2026-12-14-21';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2641,6 +2641,29 @@ function init() {
 
   const fmEmpty = (msg) => `<div class="fm-empty">${msg}</div>`;
 
+  const mimeForName = (name) => {
+    const ext = (String(name || '').split('.').pop() || '').toLowerCase();
+    if (/^(png|jpe?g|webp|gif|bmp|svg|heic)$/.test(ext)) return 'image/' + (ext === 'jpg' ? 'jpeg' : ext);
+    if (/^(mp4|mkv|mov|webm|avi)$/.test(ext)) return 'video/' + ext;
+    if (/^(mp3|wav|ogg|m4a|flac|aac)$/.test(ext)) return 'audio/' + ext;
+    if (/^(pdf)$/.test(ext)) return 'application/pdf';
+    if (/^(txt|md|json|js|ts|html|css|xml|csv|log|py|java|kt|sh|yml|yaml|ini)$/.test(ext)) return 'text/plain';
+    return 'application/octet-stream';
+  };
+
+  const targetDriveFolderFor = async (name, mimeType, sourcePath = '') => {
+    // JARVIS app-data files belong in App Data even when they use generic names like .json.
+    let kind;
+    if (/Android\/data\/ai\.antigem|jarvis[-_]?agent/i.test(String(sourcePath || ''))) {
+      kind = 'App Data';
+    } else {
+      kind = Drive.classify(name, mimeType || mimeForName(name));
+    }
+    const st = await Drive.ensureStructure();
+    const folder = st.folders[kind] || st.folders[kind.split('/')[0]] || st.root;
+    return { folder, kind };
+  };
+
   const renderJarvisFiles = () => {
     const connected = Drive.connected();
     if (!connected) return renderDrivePanel();
@@ -2671,6 +2694,14 @@ function init() {
             <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
           </div>
           <div class="fm-breadcrumbs">${crumbs}</div>
+          ${fm.drivePreparing ? `
+            <div class="fm-prepare-panel">
+              <span class="fm-prepare-spin" aria-hidden="true"></span>
+              <div>
+                <b>CREATING STORAGE FOLDERS</b>
+                <small>${escapeHtml(fm.drivePrepareText || 'Connecting to Google Drive…')}</small>
+              </div>
+            </div>` : ''}
         </div>
         <div class="fm-storage-scroll">
           <div class="fm-list" id="fmDriveList">${rows}</div>
@@ -2734,11 +2765,20 @@ function init() {
       try { data = JSON.parse(nat.listDir(fm.mobilePath || '')); } catch { data = null; }
       const rootDir = (stateInfo?.root || '/storage/emulated/0').replace(/\/+$/, '');
       if (!data || !data.ok) {
-        return `<div class="fm-topbar">
-            <button type="button" class="fm-nav-btn" data-fm-mobile-jump="${escapeHtml(rootDir)}">‹ Back</button>
-            <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
-          </div>
-          <div class="fm-empty">${escapeHtml(data?.error || 'Could not open folder.')}</div>`;
+        return `
+          <div class="fm-drive-connected">
+            <div class="fm-storage-head">
+              <div class="fm-storage-head-row">
+                <button type="button" class="fm-nav-btn" data-fm-mobile-jump="${escapeHtml(rootDir)}">‹ Back</button>
+                <div class="fm-storage-title-wrap">
+                  <div class="fm-storage-title">STORAGE</div>
+                  <div class="fm-storage-sub">MOBILE STORAGE</div>
+                </div>
+                <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+              </div>
+            </div>
+            <div class="fm-storage-scroll"><div class="fm-empty">${escapeHtml(data?.error || 'Could not open folder.')}</div></div>
+          </div>`;
       }
       fm.mobilePath = (data.path || fm.mobilePath || rootDir).replace(/\/+$/, '') || '/';
       const quickPaths = [
@@ -2749,7 +2789,7 @@ function init() {
         ['Android', rootDir + '/Android'],
       ];
       const rows = (data.entries || []).filter(e => !e.name.startsWith('.')).map(e => renderFmRow(
-        `data-fm-mobile="${escapeHtml(e.path)}" data-fm-dir="${e.dir ? 1 : 0}" data-fm-size="${e.size || 0}"`,
+        `data-fm-mobile="${escapeHtml(e.path)}" data-fm-dir="${e.dir ? 1 : 0}" data-fm-size="${e.size || 0}" data-fm-mime="${escapeHtml(e.mimeType || mimeForName(e.name))}"`,
         e.dir,
         e.name,
         `${e.dir ? 'Folder' : formatBytes(e.size)}${e.mtime ? ' · ' + fmDate(e.mtime) : ''}`,
@@ -2762,20 +2802,30 @@ function init() {
         ? 'Android 11+ OS restricts access to /Android/data and /Android/obb app folders.'
         : 'Empty folder · Pull down to refresh';
       return `
-        <div class="fm-topbar">
-          ${canGoUp ? `<button type="button" class="fm-nav-btn" data-fm-mobile-up="1">‹ Back</button>` : '<span></span>'}
-          <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
-        </div>
-        <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip ${curPath === p ? 'active' : ''}" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
-        <div class="fm-path"><span class="fm-path-cur">${escapeHtml(curPath)}</span></div>
-        <div class="fm-list">${rows || fmEmpty(emptyMsg)}</div>
-        ${fm.preview ? `
-          <div class="tool-row" style="margin-top:12px">
-            <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
-            <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
-            <button type="button" class="tool-btn primary" data-fm="preview-upload-drive">UPLOAD</button>
+        <div class="fm-drive-connected">
+          <div class="fm-storage-head">
+            <div class="fm-storage-head-row">
+              ${canGoUp ? `<button type="button" class="fm-nav-btn" data-fm-mobile-up="1">‹ Back</button>` : '<span class="fm-nav-spacer"></span>'}
+              <div class="fm-storage-title-wrap">
+                <div class="fm-storage-title">STORAGE</div>
+                <div class="fm-storage-sub">MOBILE STORAGE</div>
+              </div>
+              <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+            </div>
+            <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip ${curPath === p ? 'active' : ''}" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
+            <div class="fm-path"><span class="fm-path-cur">${escapeHtml(curPath)}</span></div>
           </div>
-          ${fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>` : `<div class="tool-note">${formatBytes(fm.preview.size || 0)}</div>`}` : ''}`;
+          <div class="fm-storage-scroll">
+            <div class="fm-list">${rows || fmEmpty(emptyMsg)}</div>
+            ${fm.preview ? `
+              <div class="tool-row" style="margin-top:12px">
+                <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
+                <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
+                <button type="button" class="tool-btn primary" data-fm="preview-upload-drive">UPLOAD TO JARVIS</button>
+              </div>
+              ${fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>` : `<div class="tool-note">${formatBytes(fm.preview.size || 0)}</div>`}` : ''}
+          </div>
+        </div>`;
     }
     // Browser fallback: a folder picker gives access without native APIs.
     return `
@@ -2919,10 +2969,10 @@ function init() {
       try {
         localStorage.setItem('jarvis_open_storage_after_auth','1');
         $('driveConnect').hidden = true;
-        toast('Opening browser for Google Drive sign-in…');
+        showStorageLoader('Signing in with Google...', 'Opening secure Google sign-in. Return here after login to connect storage.');
         await Drive.connect();
       }
-      catch (err) { toast(err.message || 'Could not open Google sign-in.'); }
+      catch (err) { hideStorageLoader(); toast(err.message || 'Could not open Google sign-in.'); }
       return;
     }
   });
@@ -2937,16 +2987,23 @@ function init() {
   const hideStorageLoader = () => { const el=$('jarvisLoading'); if (el) el.hidden = true; };
 
   async function prepareDriveStorage(message) {
-    showStorageLoader('Connecting to storage...', message || 'Creating JARVIS storage folders and files. Please wait.');
+    // Replace the sign-in loader with the folder-creation panel inside JARVIS STORAGE.
+    hideStorageLoader();
+    fm.drivePreparing = true;
+    fm.drivePrepareText = message || 'Creating JARVIS storage folders and files. Please wait.';
+    if (fm.root === 'jarvis') renderStorage();
     try {
       await Drive.ensureStructure({
         onProgress: ({ done, total, name }) => {
-          if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = `Creating storage folders (${done}/${total}): ${name}`;
+          fm.drivePrepareText = `Creating storage folders (${done}/${total}): ${name}`;
+          if (fm.root === 'jarvis') renderStorage();
         }
       });
-      if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = 'Storage folders are ready.';
+      fm.drivePrepareText = 'Storage folders are ready.';
     } finally {
-      setTimeout(hideStorageLoader, 350);
+      // Folder creation is done in Drive even if the user left this folder.
+      fm.drivePreparing = false;
+      if (fm.root === 'jarvis') renderStorage();
     }
   }
 
@@ -2961,13 +3018,13 @@ function init() {
       toast(res.silent ? 'Session renew failed. Opening Google sign-in…' : ('Google Drive login error: ' + (res.error || 'cancelled')));
       return;
     }
+    hideStorageLoader();
     toast('Google Drive connected.');
     openStorage('jarvis');
     try {
       await prepareDriveStorage('Connecting to storage and creating JARVIS folders/files. Please wait.');
       loadDriveFolder(null);
     } catch (e) {
-      hideStorageLoader();
       toast(e?.message || 'Could not prepare Drive storage.');
     }
   });
@@ -2976,11 +3033,12 @@ function init() {
   if (Drive.consumedReturn() || localStorage.getItem('jarvis_open_storage_after_auth') === '1') {
     localStorage.removeItem('jarvis_open_storage_after_auth');
     if (Drive.connected()) {
+      hideStorageLoader();
       toast('Google Drive connected.');
       openStorage('jarvis');
       prepareDriveStorage('Connecting to storage and creating JARVIS folders/files. Please wait.').then(() => {
         loadDriveFolder(null);
-      }).catch(() => { hideStorageLoader(); });
+      }).catch(() => {});
     } else if (Drive.configured()) {
       openStorage('jarvis');
     }
@@ -3119,18 +3177,19 @@ function init() {
       const size = Number(mobileItem.dataset.fmSize || 0);
       if (isDir) { fm.mobilePath = path; fm.preview = null; renderStorage(); return; }
       const name = path.split('/').pop();
+      const mime = t.dataset.fmMime || mimeForName(name);
       const isText = /\.(txt|md|json|js|ts|html|css|xml|csv|log|py|java|kt|sh|yml|yaml|ini)$/i.test(name);
       try {
         const nat = nativeStorage();
         if (isText && size <= 524288) {
           const res = JSON.parse(nat.readTextFile(path));
           if (res.ok) {
-            fm.preview = { source: 'mobile', path, name, size, text: res.text };
+            fm.preview = { source: 'mobile', path, name, size, mime, text: res.text };
             renderStorage();
             return;
           }
         }
-        fm.preview = { source: 'mobile', path, name, size, text: null };
+        fm.preview = { source: 'mobile', path, name, size, mime, text: null };
         renderStorage();
       } catch { toast('Cannot open this file.'); }
       return;
@@ -3253,8 +3312,10 @@ function init() {
     if (act === 'preview-save') {
       if (!fm.preview) return;
       try {
-        await Drive.upload(fm.preview.name, fm.preview.text);
-        toast('Saved to Google Drive.');
+        const { folder, kind } = await targetDriveFolderFor(fm.preview.name, fm.preview.mime, fm.preview.path);
+        await Drive.upload(fm.preview.name, fm.preview.text, folder);
+        toast(`Saved to JARVIS STORAGE / ${kind}`);
+        if (fm.root === 'jarvis' && fm.driveFolderId === folder) loadDriveFolder(folder, true);
       } catch (err) { toast(err.message || 'Drive upload failed.'); }
       return;
     }
@@ -3266,9 +3327,11 @@ function init() {
         return;
       }
       try {
-        toast('Uploading to Google Drive…');
+        toast('Uploading to JARVIS STORAGE…');
+        const mime = fm.preview.mime || mimeForName(fm.preview.name);
+        const { folder, kind } = await targetDriveFolderFor(fm.preview.name, mime, fm.preview.path);
         if (fm.preview.text != null) {
-          await Drive.upload(fm.preview.name, fm.preview.text, fm.driveFolderId || fm.driveRootId);
+          await Drive.upload(fm.preview.name, fm.preview.text, folder);
         } else {
           const nat = nativeStorage();
           const fRes = JSON.parse(nat.readFileBase64(fm.preview.path));
@@ -3276,9 +3339,10 @@ function init() {
           const bin = atob(fRes.base64);
           const bytes = new Uint8Array(bin.length);
           for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-          await Drive.uploadBinary(fm.preview.name, bytes, 'application/octet-stream', fm.driveFolderId || fm.driveRootId);
+          await Drive.uploadBinary(fm.preview.name, bytes, mime, folder);
         }
-        toast('Uploaded to Google Drive!');
+        toast(`Saved to JARVIS STORAGE / ${kind}`);
+        if (fm.root === 'jarvis' && fm.driveFolderId === folder) loadDriveFolder(folder, true);
       } catch (err) { toast(err.message || 'Drive upload failed.'); }
       return;
     }
@@ -3514,7 +3578,7 @@ function init() {
     if (f.file.size > 400 * 1024) { toast('File is too large to preview.'); return; }
     try {
       const text = await f.file.text();
-      fm.preview = { source: 'mobile', path: f.path, name: f.name, text };
+      fm.preview = { source: 'mobile', path: f.path, name: f.name, mime: f.file.type || mimeForName(f.name), text };
       if ($('toolBody')) {
         const old = $('toolBody').querySelector('.fm-preview');
         const wrap = document.createElement('div');
@@ -4079,6 +4143,44 @@ function bindAuthListener() {
   Auth.onChange(handleAuthUser);
 }
 
+// PRIVATE ACCESS: only these accounts may open the web/APK workspace.
+// Add another owner Gmail here if needed.
+const PRIVATE_OWNER_KEYS = new Set([
+  'habib1yt12345759@gmail.com',
+  'mdhabib36779@gmail.com',
+]);
+
+function isPrivateOwner(user) {
+  const email = String(user?.email || '').trim().toLowerCase();
+  return PRIVATE_OWNER_KEYS.has(email);
+}
+
+function showPrivateBlocked(user) {
+  hideAuth();
+  finishBootLoader();
+  document.documentElement.classList.remove('intro', 'lock');
+  let host = $('jarvisPrivateBlock');
+  if (!host) {
+    host = document.createElement('div');
+    host.id = 'jarvisPrivateBlock';
+    host.className = 'private-block';
+    document.body.appendChild(host);
+  }
+  host.innerHTML = `
+    <div class="private-card">
+      <div class="private-badge">PRIVATE</div>
+      <h2>ACCESS RESTRICTED</h2>
+      <p>This JARVIS workspace is private. Your account is not on the owner list.</p>
+      <small>${escapeHtml(user?.email || 'Unknown account')}</small>
+      <button type="button" id="btnPrivateSignOut" class="tool-btn primary">SIGN OUT</button>
+    </div>`;
+  host.querySelector('#btnPrivateSignOut')?.addEventListener('click', async () => {
+    try { await Auth.signOut(); } catch {}
+    host?.remove();
+    location.reload();
+  });
+}
+
 function handleAuthUser(user) {
   if (user) {
     // The explicit login handler validates the account and workspace first;
@@ -4090,6 +4192,11 @@ function handleAuthUser(user) {
       _authHandledUser = false;
       showVerifyBox(user.email);
       finishBootLoader();
+      return;
+    }
+    if (!isPrivateOwner(user)) {
+      _authHandledUser = false;
+      showPrivateBlocked(user);
       return;
     }
     try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
