@@ -357,14 +357,34 @@ jobs:
           fi
           printf '%s\n' "${{ secrets.JARVIS_SIGN_KEY_PEM }}" > /tmp/jk.pem
           printf '%s\n' "${{ secrets.JARVIS_SIGN_CERT_PEM }}" > /tmp/jc.pem
-          openssl pkcs12 -export -inkey /tmp/jk.pem -in /tmp/jc.pem -name androiddebugkey -passout pass:android -out ~/.android/debug.keystore
-          echo "Signing certificate fingerprint (SHA-256):"
-          openssl x509 -in /tmp/jc.pem -noout -fingerprint -sha256
-          # Some Capacitor/AGP setups read the project-local debug keystore instead of ~/.android.
-          mkdir -p android/app
-          cp ~/.android/debug.keystore android/app/debug.keystore
+          openssl pkcs12 -export -inkey /tmp/jk.pem -in /tmp/jc.pem -name androiddebugkey -passout pass:android -out ~/.android/jarvis-persistent.keystore
+          echo "Signing certificate subject / fingerprint (SHA-256):"
+          openssl x509 -in /tmp/jc.pem -noout -subject -fingerprint -sha256
           rm -f /tmp/jk.pem /tmp/jc.pem
-          echo "Loaded persistent signing keystore from secrets."
+
+          # AGP silently regenerates its default debug keystore when the certificate
+          # is not its own "Android Debug" cert. Pin an explicit signing config so
+          # every build is signed with the SAME certificate (updates work without
+          # uninstalling the old app).
+          cat >> android/app/build.gradle <<'GRADLE'
+
+          android {
+              signingConfigs {
+                  jarvisPersistent {
+                      storeFile file("${System.getProperty('user.home')}/.android/jarvis-persistent.keystore")
+                      storePassword "android"
+                      keyAlias "androiddebugkey"
+                      keyPassword "android"
+                  }
+              }
+              buildTypes {
+                  debug {
+                      signingConfig signingConfigs.jarvisPersistent
+                  }
+              }
+          }
+          GRADLE
+          echo "Pinned explicit persistent signing config in android/app/build.gradle."
           cd android
           chmod +x gradlew
           ./gradlew assembleDebug

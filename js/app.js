@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-21';
-import { AudioEngine } from './audio.js?v=2026-12-14-21';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-21';
-import { LiveTts } from './live-tts.js?v=2026-12-14-21';
+} from './store.js?v=2026-12-14-22';
+import { AudioEngine } from './audio.js?v=2026-12-14-22';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-22';
+import { LiveTts } from './live-tts.js?v=2026-12-14-22';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-21';
-import { HUD } from './hud.js?v=2026-12-14-21';
-import { Auth } from './auth.js?v=2026-12-14-21';
-import { VoiceID } from './voice-id.js?v=2026-12-14-21';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-21';
-import { Drive } from './drive.js?v=2026-12-14-21';
-import { ToolServer } from './tool-server.js?v=2026-12-14-21';
+} from './gemini-engine.js?v=2026-12-14-22';
+import { HUD } from './hud.js?v=2026-12-14-22';
+import { Auth } from './auth.js?v=2026-12-14-22';
+import { VoiceID } from './voice-id.js?v=2026-12-14-22';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-22';
+import { Drive } from './drive.js?v=2026-12-14-22';
+import { ToolServer } from './tool-server.js?v=2026-12-14-22';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2037,6 +2037,45 @@ async function restoreVaultFromCloud() {
 
 window.__jarvisVaultChanged = () => { try { scheduleCloudSave(); } catch {} };
 
+// Mirror every JARVIS vault file and the live app-data snapshot into Google Drive
+// so the "App Data" / "Projects" folders really contain the app's data.
+let _driveMirrorRunning = false;
+window.__jarvisMirrorDrive = async () => {
+  if (_driveMirrorRunning || !Drive.connected()) return;
+  _driveMirrorRunning = true;
+  try {
+    const st = await Drive.ensureStructure();
+    const appData = st.folders['App Data'] || st.root;
+    const projects = st.folders['Projects'] || st.root;
+    const walk = (dir) => {
+      for (const e of Vault.list(dir)) {
+        if (e.dir) walk(e.path);
+        else {
+          const f = Vault.read(e.path);
+          if (f) out.push(f);
+        }
+      }
+    };
+    const out = [];
+    walk('/');
+    for (const f of out) {
+      const name = f.path.replace(/^\/+/, '').replace(/\//g, '__');
+      const folder = f.path.startsWith('/projects') ? projects : appData;
+      try { await Drive.upload(name, f.text, folder); } catch {}
+    }
+    const snapshot = {
+      savedAt: Date.now(),
+      settings: Store.getSettings(),
+      sessions: JSON.parse(localStorage.getItem('jarvis_agent_v2_sessions') || '[]'),
+      activeSessionId: JSON.parse(localStorage.getItem('jarvis_agent_v2_activeSessionId') || 'null'),
+      memories: JSON.parse(localStorage.getItem('jarvis_agent_v2_memories') || '[]'),
+      tasks: JSON.parse(localStorage.getItem('jarvis_agent_v2_tasks') || '[]'),
+    };
+    try { await Drive.upload('jarvis-appdata.json', JSON.stringify(snapshot, null, 2), appData); } catch {}
+    try { window.__jarvisRefreshStorage?.(); } catch {}
+  } catch {} finally { _driveMirrorRunning = false; }
+};
+
 async function flushCloudSave() {
   if (!Auth.currentUser()) return false;
   if (!cloudRestoreDone) return false;
@@ -2052,6 +2091,7 @@ async function flushCloudSave() {
     delete settingsForCloud.voiceProfiles;
     await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks });
     await backUpVaultToCloud();
+    try { window.__jarvisMirrorDrive?.(); } catch {}
     return true;
   } catch (e) {
     console.warn('cloud save failed', e);
@@ -2662,6 +2702,15 @@ function init() {
     const st = await Drive.ensureStructure();
     const folder = st.folders[kind] || st.folders[kind.split('/')[0]] || st.root;
     return { folder, kind };
+  };
+
+  // Show the uploaded file immediately instead of leaving the user staring at
+  // an empty root folder while the file sits in Media/Images etc.
+  const showUploadedInDrive = (folder, kind) => {
+    fm.drivePath = [{ id: folder, name: kind }];
+    fm.driveFolderId = folder;
+    if (fm.root === 'jarvis') loadDriveFolder(folder, true);
+    else openStorage('jarvis');
   };
 
   const renderJarvisFiles = () => {
@@ -3315,7 +3364,7 @@ function init() {
         const { folder, kind } = await targetDriveFolderFor(fm.preview.name, fm.preview.mime, fm.preview.path);
         await Drive.upload(fm.preview.name, fm.preview.text, folder);
         toast(`Saved to JARVIS STORAGE / ${kind}`);
-        if (fm.root === 'jarvis' && fm.driveFolderId === folder) loadDriveFolder(folder, true);
+        showUploadedInDrive(folder, kind);
       } catch (err) { toast(err.message || 'Drive upload failed.'); }
       return;
     }
@@ -3342,7 +3391,7 @@ function init() {
           await Drive.uploadBinary(fm.preview.name, bytes, mime, folder);
         }
         toast(`Saved to JARVIS STORAGE / ${kind}`);
-        if (fm.root === 'jarvis' && fm.driveFolderId === folder) loadDriveFolder(folder, true);
+        showUploadedInDrive(folder, kind);
       } catch (err) { toast(err.message || 'Drive upload failed.'); }
       return;
     }
@@ -3478,7 +3527,10 @@ function init() {
         try {
           if (fm.root === 'jarvis' && Drive.connected()) {
             const buf = await f.arrayBuffer();
-            await Drive.uploadBinary(f.name, new Uint8Array(buf), f.type || 'application/octet-stream', fm.driveFolderId || fm.driveRootId);
+            const mime = f.type || mimeForName(f.name);
+            const { folder, kind } = await targetDriveFolderFor(f.name, mime);
+            await Drive.uploadBinary(f.name, new Uint8Array(buf), mime, folder);
+            if (f === files[files.length - 1]) showUploadedInDrive(folder, kind);
             ok++;
           } else {
             const text = await f.text();

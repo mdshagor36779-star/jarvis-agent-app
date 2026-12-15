@@ -4,21 +4,28 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-14-21';
-import { Vault } from './vault.js?v=2026-12-14-21';
-import { Drive } from './drive.js?v=2026-12-14-21';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-14-22';
+import { Vault } from './vault.js?v=2026-12-14-22';
+import { Drive } from './drive.js?v=2026-12-14-22';
 
 // Tells the app to back the vault up to the account after a change.
 // Also mirrors to Google Drive (JARVIS STORAGE) when connected.
 const notifyVault = (path, content) => {
   try { if (typeof window !== 'undefined') window.__jarvisVaultChanged?.(); } catch {}
   try {
-    if (typeof window !== 'undefined' && Drive.connected() && path && typeof content === 'string') {
+    if (typeof window === 'undefined' || !Drive.connected()) return;
+    if (path && typeof content === 'string') {
       const name = String(path).replace(/^\/+/, '').replace(/\//g, '__');
       Drive.ensureStructure().then((st) => {
-        const folder = String(path).startsWith('/projects') ? (st.folders['Projects'] || st.root) : (st.folders['App Data'] || st.root);
+        const folder = String(path).startsWith('/projects')
+          ? (st.folders['Projects'] || st.root)
+          : (st.folders['App Data'] || st.root);
         return Drive.upload(name, content, folder);
       }).catch(() => {});
+    } else {
+      // A structural change (mkdir/rename/delete/save_project) needs a full
+      // re-mirror so Drive App Data / Projects never go stale.
+      window.__jarvisMirrorDrive?.();
     }
   } catch {}
 };
@@ -363,14 +370,16 @@ export async function executeTool(name, args = {}, hooks = {}) {
           const f = Vault.read(path);
           result = f ? { path: f.path, text: f.text, updatedAt: f.updatedAt } : { error: 'File not found' };
         } else if (action === 'write') {
-          const res = Vault.write(path, String(args.content ?? ''));
+          const content = String(args.content ?? '');
+          const res = Vault.write(path, content);
           result = res.ok ? { saved: res.path, size: res.size } : { error: res.error };
+          if (res.ok) notifyVault(res.path, content);
         } else if (action === 'mkdir') result = Vault.mkdir(path);
         else if (action === 'rename') result = Vault.rename(path, args.name);
         else if (action === 'delete') result = Vault.remove(path);
         else if (action === 'usage') result = Vault.usage();
         else throw new Error('Unknown vault action: ' + action);
-        if (action !== 'list' && action !== 'read' && action !== 'usage') notifyVault();
+        if (action !== 'list' && action !== 'read' && action !== 'usage' && action !== 'write') notifyVault();
         break;
       }
 
