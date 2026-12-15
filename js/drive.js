@@ -77,7 +77,10 @@ function saveToken(token, expiresIn, refreshToken = null) {
 }
 
 function redirectUri() {
-  // Stable redirect URI. Must be added exactly in Google Cloud Console.
+  // For APK we use the public web URL so Google redirects to a real HTTPS page
+  // that can bounce back into the app via the com.jarvis.agent:// custom scheme.
+  // (Google Web OAuth clients do not accept https://localhost as a redirect.)
+  if (isApkRuntime()) return WEB_RELAY_URI;
   const p = location.pathname.replace(/index\.html$/, '');
   const norm = p.endsWith('/') ? p : (p + '/');
   return location.origin + norm;
@@ -103,18 +106,21 @@ function bounceToApkIfNeeded(hash, search) {
   const st = params.get('state') || '';
   if (!isApkRuntime() && st.startsWith('apk_')) {
     const target = `${APK_SCHEME_URI}${search || ''}${hash || ''}`;
-    try {
-      window.location.replace(target);
-    } catch {
-      window.location.href = target;
-    }
-    // Render a fallback button in case Chrome blocks automatic custom-scheme redirect
-    document.addEventListener('DOMContentLoaded', () => {
+    const go = () => {
+      try { window.location.href = target; } catch {}
+      try { window.location.replace(target); } catch {}
+    };
+    // Try auto-redirect, and also show a manual return button (Chrome may block auto custom-scheme).
+    setTimeout(go, 80);
+    const render = () => {
       const box = document.createElement('div');
       box.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#02060d;color:#d6f6ff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:sans-serif;gap:14px;';
-      box.innerHTML = `<h2 style="margin:0;color:#19c8ff">Google Drive Linked</h2><p style="margin:0;color:#8fe6ff;max-width:320px">Tap below to return to the JARVIS AI app.</p><a href="${target.replace(/"/g, '&quot;')}" style="padding:14px 22px;border-radius:12px;background:#19c8ff;color:#02060d;font-weight:700;text-decoration:none">RETURN TO JARVIS APP</a>`;
+      box.innerHTML = `<h2 style="margin:0;color:#19c8ff">Google Drive Linked</h2><p style="margin:0;color:#8fe6ff;max-width:320px">Tap below to return to the JARVIS AI app.</p><a id="jarvisBackToApp" href="${target.replace(/"/g, '&quot;')}" style="padding:14px 22px;border-radius:12px;background:#19c8ff;color:#02060d;font-weight:700;text-decoration:none">RETURN TO JARVIS APP</a>`;
       document.body.appendChild(box);
-    });
+      box.querySelector('#jarvisBackToApp')?.addEventListener('click', () => { setTimeout(go, 50); });
+    };
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);
+    else render();
     return true;
   }
   return false;
@@ -450,7 +456,8 @@ export const Drive = {
     if (!clientId) throw new Error('Google Drive is not configured.');
     if (currentToken()) return true;
 
-    const state = 'jv_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const apk = isApkRuntime();
+    const state = (apk ? 'apk_' : 'web_') + Math.random().toString(36).slice(2) + Date.now().toString(36);
     localStorage.setItem(STATE_KEY, state);
     sessionStorage.setItem(STATE_KEY, state);
     localStorage.setItem(RETURN_KEY, String(Date.now()));
@@ -465,6 +472,13 @@ export const Drive = {
       state,
     });
     const url = AUTH + '?' + params.toString();
+
+    // APK: open real browser, then relay page bounces back via com.jarvis.agent:// deep link.
+    if (apk && window.JarvisNative && typeof window.JarvisNative.openExternal === 'function') {
+      const opened = window.JarvisNative.openExternal(url);
+      if (!opened) throw new Error('Could not open browser for Google sign-in.');
+      return 'external';
+    }
     window.location.href = url;
     return true;
   },

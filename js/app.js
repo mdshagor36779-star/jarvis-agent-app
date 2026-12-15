@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-16';
-import { AudioEngine } from './audio.js?v=2026-12-14-16';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-16';
-import { LiveTts } from './live-tts.js?v=2026-12-14-16';
+} from './store.js?v=2026-12-14-17';
+import { AudioEngine } from './audio.js?v=2026-12-14-17';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-17';
+import { LiveTts } from './live-tts.js?v=2026-12-14-17';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-16';
-import { HUD } from './hud.js?v=2026-12-14-16';
-import { Auth } from './auth.js?v=2026-12-14-16';
-import { VoiceID } from './voice-id.js?v=2026-12-14-16';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-16';
-import { Drive } from './drive.js?v=2026-12-14-16';
-import { ToolServer } from './tool-server.js?v=2026-12-14-16';
+} from './gemini-engine.js?v=2026-12-14-17';
+import { HUD } from './hud.js?v=2026-12-14-17';
+import { Auth } from './auth.js?v=2026-12-14-17';
+import { VoiceID } from './voice-id.js?v=2026-12-14-17';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-17';
+import { Drive } from './drive.js?v=2026-12-14-17';
+import { ToolServer } from './tool-server.js?v=2026-12-14-17';
 
 const $ = (id) => document.getElementById(id);
 
