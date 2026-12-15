@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-19';
-import { AudioEngine } from './audio.js?v=2026-12-14-19';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-19';
-import { LiveTts } from './live-tts.js?v=2026-12-14-19';
+} from './store.js?v=2026-12-14-20';
+import { AudioEngine } from './audio.js?v=2026-12-14-20';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-20';
+import { LiveTts } from './live-tts.js?v=2026-12-14-20';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-19';
-import { HUD } from './hud.js?v=2026-12-14-19';
-import { Auth } from './auth.js?v=2026-12-14-19';
-import { VoiceID } from './voice-id.js?v=2026-12-14-19';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-19';
-import { Drive } from './drive.js?v=2026-12-14-19';
-import { ToolServer } from './tool-server.js?v=2026-12-14-19';
+} from './gemini-engine.js?v=2026-12-14-20';
+import { HUD } from './hud.js?v=2026-12-14-20';
+import { Auth } from './auth.js?v=2026-12-14-20';
+import { VoiceID } from './voice-id.js?v=2026-12-14-20';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-20';
+import { Drive } from './drive.js?v=2026-12-14-20';
+import { ToolServer } from './tool-server.js?v=2026-12-14-20';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2659,11 +2659,6 @@ function init() {
         fm.drivePath.map((p, i) => `<span class="fm-sep">/</span><button type="button" class="fm-crumb" data-fm-drive-nav="${i}">${escapeHtml(p.name)}</button>`).join('')
       : `<span class="fm-crumb current">JARVIS STORAGE</span>`;
 
-    const usedBytes = Number(fm.driveQuota?.usage || 0);
-    const limitBytes = Number(fm.driveQuota?.limit || 0) || (15 * 1024 * 1024 * 1024);
-    const pct = limitBytes > 0 ? Math.max(0, Math.min(100, (usedBytes / limitBytes) * 100)) : 0;
-    const quotaText = `${formatBytes(usedBytes)} / ${formatBytes(limitBytes)}`;
-
     return `
       <div class="fm-drive-connected">
         <div class="fm-storage-head">
@@ -2671,13 +2666,9 @@ function init() {
             ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn" data-fm-drive-up="1">‹ Back</button>` : '<span class="fm-nav-spacer"></span>'}
             <div class="fm-storage-title-wrap">
               <div class="fm-storage-title">STORAGE</div>
-              <div class="fm-storage-sub">${escapeHtml(fm.driveUser?.emailAddress || 'GOOGLE DRIVE')}</div>
+              <div class="fm-storage-sub">GOOGLE DRIVE</div>
             </div>
             <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
-          </div>
-          <div class="fm-summary">
-            <div class="fm-summary-h"><span>USED</span><span>${quotaText}</span></div>
-            <div class="fm-summary-bar"><i style="width:${pct.toFixed(2)}%"></i></div>
           </div>
           <div class="fm-breadcrumbs">${crumbs}</div>
         </div>
@@ -2826,8 +2817,6 @@ function init() {
       }
       fm.driveFolderId = folderId;
       fm.driveFiles = await Drive.list(folderId, { force: !!label });
-      // Quota is non-critical; don't block file browsing.
-      Drive.info().then((info) => { fm.driveQuota = info?.storageQuota || null; fm.driveUser = info?.user || null; renderStorage(); }).catch(() => {});
     } catch (err) {
       toast(err.message || 'Could not load Drive.');
       fm.driveFiles = [];
@@ -2963,9 +2952,13 @@ function init() {
 
   // Listen for APK deep-link OAuth completion (MainActivity.onNewIntent)
   Drive.onOAuthEvent(async (res) => {
+    if (res.reconnecting) {
+      showStorageLoader('Reconnecting to storage...', 'Your Google session expired. Reconnecting securely — please wait.');
+      return;
+    }
     if (!res.ok) {
       hideStorageLoader();
-      toast('Google Drive login error: ' + (res.error || 'cancelled'));
+      toast(res.silent ? 'Session renew failed. Opening Google sign-in…' : ('Google Drive login error: ' + (res.error || 'cancelled')));
       return;
     }
     toast('Google Drive connected.');

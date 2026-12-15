@@ -14,6 +14,7 @@ const TOKEN_KEY = 'jarvis_gdrive_token';
 const STATE_KEY = 'jarvis_gdrive_oauth_state';
 const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
 const RETURN_KEY = 'jarvis_gdrive_return';
+const SILENT_RETRY_KEY = 'jarvis_gdrive_silent_retry_at';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'JARVIS STORAGE';
@@ -45,6 +46,7 @@ let folderCache = null;
 const dirCache = new Map();
 const listCache = new Map();
 const oauthListeners = new Set();
+let silentReconnectPromise = null;
 
 function readJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
@@ -75,6 +77,7 @@ function saveToken(token, expiresIn, refreshToken = null) {
     refresh_token: refreshToken || prev?.refresh_token || null,
     expires_at: Date.now() + expires * 1000,
   }));
+  localStorage.removeItem(SILENT_RETRY_KEY);
 }
 
 function redirectUri() {
@@ -132,6 +135,19 @@ function parseOAuthParams(hashStr, searchStr) {
 
   const hash = String(hashStr || '').replace(/^#/, '');
   const search = String(searchStr || '').replace(/^\?/, '');
+
+  if (/(^|&)error=/.test(hash)) {
+    const p = new URLSearchParams(hash);
+    const state = p.get('state') || '';
+    localStorage.removeItem(STATE_KEY);
+    sessionStorage.removeItem(STATE_KEY);
+    setTimeout(() => {
+      oauthListeners.forEach(fn => {
+        try { fn({ ok: false, error: p.get('error') || 'access_denied', silent: /silent/i.test(state) }); } catch {}
+      });
+    }, 0);
+    return true;
+  }
 
   if (hash.includes('access_token=')) {
     const p = new URLSearchParams(hash);
@@ -207,6 +223,27 @@ async function refreshAccessTokenIfPossible() {
   return false;
 }
 
+/** Renew an expired Google session automatically, without exposing tokens to the user. */
+async function autoReconnect() {
+  // Only reconnect accounts that were already linked.
+  if (!currentTokenObj()?.access_token) return false;
+  const now = Date.now();
+  const last = Number(localStorage.getItem(SILENT_RETRY_KEY) || 0);
+  if (now - last < 60_000) return false;
+  if (silentReconnectPromise) return silentReconnectPromise;
+  localStorage.setItem(SILENT_RETRY_KEY, String(now));
+  oauthListeners.forEach(fn => { try { fn({ reconnecting: true }); } catch {} });
+  silentReconnectPromise = (async () => {
+    try {
+      await Drive.connect({ silent: true });
+      return true;
+    } finally {
+      silentReconnectPromise = null;
+    }
+  })();
+  return silentReconnectPromise;
+}
+
 // Handle deep-link return into Android APK (MainActivity.onNewIntent)
 window.__jarvisOAuthCallback = async (callbackUrl) => {
   try {
@@ -215,7 +252,14 @@ window.__jarvisOAuthCallback = async (callbackUrl) => {
     const queryParams = u.searchParams;
     const err = hashParams.get('error') || queryParams.get('error');
     if (err) {
-      oauthListeners.forEach(fn => { try { fn({ ok: false, error: err }); } catch {} });
+      const state = hashParams.get('state') || queryParams.get('state') || '';
+      const silent = /silent/i.test(state);
+      // Silent refresh failed because Google needs interaction: open normal sign-in once.
+      if (silent && /interaction_required|login_required|consent_required|access_denied/i.test(err)) {
+        setTimeout(() => { try { Drive.connect(); } catch {} }, 250);
+        return;
+      }
+      oauthListeners.forEach(fn => { try { fn({ ok: false, error: err, silent }); } catch {} });
       return;
     }
     const token = hashParams.get('access_token');
@@ -261,7 +305,10 @@ async function authHeaders(extra = {}) {
     const refreshed = await refreshAccessTokenIfPossible();
     if (refreshed) token = currentToken();
   }
-  if (!token) throw new Error('Google Drive is not connected');
+  if (!token) {
+    await autoReconnect();
+    throw new Error('Google Drive session expired. Reconnecting...');
+  }
   return { Authorization: 'Bearer ' + token, ...extra };
 }
 
@@ -281,11 +328,12 @@ async function apiFetch(url, opts = {}) {
     const refreshed = await refreshAccessTokenIfPossible();
     if (refreshed) {
       res = await fetchWithTimeout(url, { ...opts, headers: await authHeaders(opts.headers || {}) }, 25000);
+    } else {
+      await autoReconnect();
     }
   }
   if (res.status === 401) {
-    localStorage.removeItem(TOKEN_KEY);
-    throw new Error('Google Drive session expired. Please sign in again.');
+    throw new Error('Google Drive session expired. Reconnecting securely...');
   }
   if (!res.ok) {
     let detail = '';
@@ -485,14 +533,15 @@ export const Drive = {
     return refreshAccessTokenIfPossible();
   },
 
-  /** Opens real Google Sign-In. */
-  async connect() {
+  /** Opens real Google Sign-In. `silent` renews an expired session without interaction when possible. */
+  async connect({ silent = false } = {}) {
     const clientId = this.clientId();
     if (!clientId) throw new Error('Google Drive is not configured.');
     if (currentToken()) return true;
 
     const apk = isApkRuntime();
-    const state = (apk ? 'apk_' : 'web_') + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const prefix = silent ? (apk ? 'apk_silent_' : 'web_silent_') : (apk ? 'apk_' : 'web_');
+    const state = prefix + Math.random().toString(36).slice(2) + Date.now().toString(36);
     localStorage.setItem(STATE_KEY, state);
     sessionStorage.setItem(STATE_KEY, state);
     localStorage.setItem(RETURN_KEY, String(Date.now()));
@@ -503,7 +552,7 @@ export const Drive = {
       response_type: 'token',
       scope: SCOPE,
       include_granted_scopes: 'true',
-      prompt: 'select_account consent',
+      prompt: silent ? 'none' : 'select_account consent',
       state,
     });
     const url = AUTH + '?' + params.toString();
@@ -522,6 +571,7 @@ export const Drive = {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
+    localStorage.removeItem(SILENT_RETRY_KEY);
     folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
   },
 
