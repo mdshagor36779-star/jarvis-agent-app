@@ -414,7 +414,7 @@ export const Drive = {
       localStorage.removeItem(CLIENT_KEY);
       localStorage.removeItem(SECRET_KEY);
       localStorage.removeItem(TOKEN_KEY);
-      folderCache = null; dirCache.clear();
+      folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
       return { ok: true, cleared: true };
     }
     if (!/\.apps\.googleusercontent\.com$/i.test(clean)) {
@@ -427,7 +427,7 @@ export const Drive = {
       else localStorage.removeItem(SECRET_KEY);
     }
     localStorage.removeItem(TOKEN_KEY);
-    folderCache = null; dirCache.clear();
+    folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
     return { ok: true };
   },
 
@@ -522,14 +522,14 @@ export const Drive = {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
-    folderCache = null; dirCache.clear();
+    folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
   },
 
   async list(folderId, { force = false } = {}) {
     const parent = folderId || await rootFolder();
     const key = 'list:' + parent;
     const cached = listCache.get(key);
-    if (!force && cached && (Date.now() - cached.at) < 30000) return cached.items;
+    if (!force && cached && (Date.now() - cached.at) < 120000) return cached.items;
     const q = encodeURIComponent(`'${parent}' in parents and trashed=false`);
     const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,mimeType)&orderBy=folder,name&pageSize=200`);
     const data = await res.json();
@@ -582,21 +582,24 @@ export const Drive = {
       const root = await rootFolder();
       const out = {};
       const top = [...new Set(JARVIS_FOLDERS.map(n => n.split('/')[0]))];
+      const nested = JARVIS_FOLDERS.filter(n => n.includes('/'));
       let done = 0;
-      const total = JARVIS_FOLDERS.length;
-      for (const name of top) {
+      const total = top.length + nested.length;
+      // Create top-level folders in parallel so setup is fast.
+      await Promise.all(top.map(async (name) => {
         out[name] = await ensureFolder(name, root);
         done++;
         try { onProgress?.({ done, total, name }); } catch {}
-      }
-      for (const name of JARVIS_FOLDERS.filter(n => n.includes('/'))) {
+      }));
+      // Nested folders (Models/2D etc.) also in parallel.
+      await Promise.all(nested.map(async (name) => {
         const [a, b] = name.split('/');
         const parent = out[a] || await ensureFolder(a, root);
         out[a] = parent;
         out[name] = await ensureFolder(b, parent);
         done++;
         try { onProgress?.({ done, total, name }); } catch {}
-      }
+      }));
       this._structureReadyAt = Date.now();
       this._lastFolders = out;
       return { root, folders: out };

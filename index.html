@@ -23,12 +23,12 @@
     #boot .boot-lines div{display:flex;justify-content:space-between;opacity:0}
     #boot .pg{width:100%;height:3px;background:#0b3a52;border-radius:2px;overflow:hidden}
   </style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-18">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-14-19">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-18">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-18">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-18">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-14-19">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-14-19">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-14-19">
 </head>
 <body style="background:#02060d;color:#d6f6ff;">
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -500,24 +500,12 @@
       <div class="drive-card-h">
         <div class="drive-badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 3 2 20h20L12 3Z"/><path d="m7 20 5-9 5 9"/></svg></div>
         <h3>Connect Google Drive</h3>
-        <p>Sign in with your Google Drive account to store Projects, 2D/3D Models, Tools &amp; App Data in the cloud without filling phone storage.</p>
+        <p>Use your Google account as JARVIS cloud storage for Projects, Models, App Data and files. You will be taken to Google's secure sign-in page, then return here automatically.</p>
       </div>
-      <div class="tool-actions" style="margin:0 0 10px">
-        <input id="driveJsonPick" type="file" accept=".json,application/json" style="display:none">
-        <button type="button" class="tool-btn" data-fm="drive-load-json">IMPORT client_secret.json</button>
-      </div>
-      <p class="field-hint" id="driveJsonStatus" style="margin:0 0 10px;color:#8ee7ff"></p>
-      <details class="drive-adv" id="driveAdv">
-        <summary>Google Drive API Credentials</summary>
-        <input id="driveClientId" class="text-input" type="text" placeholder="Client ID (xxxx.apps.googleusercontent.com)" autocomplete="off" spellcheck="false">
-        <input id="driveClientSecret" class="text-input" type="password" placeholder="Client Secret (optional for Desktop JSON)" autocomplete="off" spellcheck="false" style="margin-top:8px">
-        <div class="tool-actions" style="margin-top:8px">
-          <button type="button" class="tool-btn primary" data-fm="drive-save-id">SAVE CREDENTIALS</button>
-        </div>
-      </details>
+      <input id="driveJsonPick" type="file" accept=".json,application/json" style="display:none">
       <div class="drive-actions">
         <button type="button" class="tool-btn" data-fm="drive-cancel">Cancel</button>
-        <button type="button" class="tool-btn primary" data-fm="drive-connect">Open Browser</button>
+        <button type="button" class="tool-btn primary" data-fm="drive-connect">Open Google Sign-In</button>
       </div>
     </div>
   </div>
@@ -534,7 +522,7 @@
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-14-18';
+      var BUILD = '2026-12-14-19';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -557,6 +545,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = "205917100406-dbefci4su2nmqll6dar8j3h1n8ep1hpd.apps.googleusercontent.com";</script>
-  <script type="module" src="./js/app.js?v=2026-12-14-18"></script>
+  <script type="module" src="./js/app.js?v=2026-12-14-19"></script>
 </body>
 </html>

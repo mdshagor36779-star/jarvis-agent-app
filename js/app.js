@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-18';
-import { AudioEngine } from './audio.js?v=2026-12-14-18';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-18';
-import { LiveTts } from './live-tts.js?v=2026-12-14-18';
+} from './store.js?v=2026-12-14-19';
+import { AudioEngine } from './audio.js?v=2026-12-14-19';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-19';
+import { LiveTts } from './live-tts.js?v=2026-12-14-19';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-18';
-import { HUD } from './hud.js?v=2026-12-14-18';
-import { Auth } from './auth.js?v=2026-12-14-18';
-import { VoiceID } from './voice-id.js?v=2026-12-14-18';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-18';
-import { Drive } from './drive.js?v=2026-12-14-18';
-import { ToolServer } from './tool-server.js?v=2026-12-14-18';
+} from './gemini-engine.js?v=2026-12-14-19';
+import { HUD } from './hud.js?v=2026-12-14-19';
+import { Auth } from './auth.js?v=2026-12-14-19';
+import { VoiceID } from './voice-id.js?v=2026-12-14-19';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-19';
+import { Drive } from './drive.js?v=2026-12-14-19';
+import { ToolServer } from './tool-server.js?v=2026-12-14-19';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2643,9 +2643,8 @@ function init() {
 
   const renderJarvisFiles = () => {
     const connected = Drive.connected();
-    if (!connected) {
-      return renderDrivePanel();
-    }
+    if (!connected) return renderDrivePanel();
+
     const entries = fm.driveFiles || [];
     const rows = entries.length ? entries.map(f => renderFmRow(
       `data-fm-drive="${escapeHtml(f.id)}" data-fm-drive-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}" data-fm-mime="${escapeHtml(f.mimeType || '')}"`,
@@ -2653,41 +2652,43 @@ function init() {
       f.name,
       `${f.dir ? 'Folder' : formatBytes(f.size)}${f.updatedAt ? ' · ' + fmDate(f.updatedAt) : ''}`,
       f.dir ? '›' : '⇩'
-    )).join('') : fmEmpty('Empty folder');
-    const driveChips = fm.driveFolders
-      ? ['Projects', 'Models', 'Tools', 'App Data', 'Downloads']
-          .filter(n => fm.driveFolders[n])
-          .map(n => `<button type="button" class="fm-chip ${fm.driveFolderId === fm.driveFolders[n] ? 'active' : ''}" data-fm-drive-jump="${escapeHtml(fm.driveFolders[n])}" data-fm-drive-jname="${escapeHtml(n)}">${escapeHtml(n)}</button>`)
-          .join('')
-      : '';
-    const quotaStr = (fm.driveQuota && Number(fm.driveQuota.limit) > 0)
-      ? `<div class="tool-note">${escapeHtml(fm.driveUser?.emailAddress || 'Google Drive')} · ${formatBytes(fm.driveQuota.usage || 0)} / ${formatBytes(fm.driveQuota.limit)} used</div>`
-      : '';
+    )).join('') : fmEmpty(fm.driveLoading ? 'Loading...' : 'Empty folder');
+
+    const crumbs = fm.drivePath.length
+      ? `<button type="button" class="fm-crumb" data-fm="drive-home">JARVIS STORAGE</button>` +
+        fm.drivePath.map((p, i) => `<span class="fm-sep">/</span><button type="button" class="fm-crumb" data-fm-drive-nav="${i}">${escapeHtml(p.name)}</button>`).join('')
+      : `<span class="fm-crumb current">JARVIS STORAGE</span>`;
+
+    const usedBytes = Number(fm.driveQuota?.usage || 0);
+    const limitBytes = Number(fm.driveQuota?.limit || 0) || (15 * 1024 * 1024 * 1024);
+    const pct = limitBytes > 0 ? Math.max(0, Math.min(100, (usedBytes / limitBytes) * 100)) : 0;
+    const quotaText = `${formatBytes(usedBytes)} / ${formatBytes(limitBytes)}`;
+
     return `
-      <div class="fm-topbar">
-        ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn" data-fm-drive-up="1">‹ Back</button>` : '<span></span>'}
-        <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
-      </div>
-      ${driveChips ? `<div class="fm-chips">${driveChips}</div>` : ''}
-      <div class="fm-search-row">
-        <input id="fmDriveSearch" type="search" placeholder="Search files…" value="${escapeHtml(fm.driveQuery || '')}">
-        <button type="button" class="tool-btn" data-fm="drive-search">SEARCH</button>
-      </div>
-      <div class="fm-path"><span data-fm-drive-root="1">JARVIS Storage</span>${fm.drivePath.map((p,i)=>`<span data-fm-drive-nav="${i}">${escapeHtml(p.name)}</span>`).join('')}</div>
-      <div class="fm-list">${rows}</div>
-      ${fm.preview ? `
-        <div class="tool-row" style="margin-top:12px">
-          <b style="flex:1;color:var(--hi);font-weight:400;overflow:hidden;text-overflow:ellipsis">${escapeHtml(fm.preview.name)}</b>
-          <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
-          <button type="button" class="tool-btn primary" data-fm="preview-save">SAVE TO DRIVE</button>
+      <div class="fm-drive-connected">
+        <div class="fm-storage-head">
+          <div class="fm-storage-head-row">
+            ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn" data-fm-drive-up="1">‹ Back</button>` : '<span class="fm-nav-spacer"></span>'}
+            <div class="fm-storage-title-wrap">
+              <div class="fm-storage-title">STORAGE</div>
+              <div class="fm-storage-sub">${escapeHtml(fm.driveUser?.emailAddress || 'GOOGLE DRIVE')}</div>
+            </div>
+            <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
+          </div>
+          <div class="fm-summary">
+            <div class="fm-summary-h"><span>USED</span><span>${quotaText}</span></div>
+            <div class="fm-summary-bar"><i style="width:${pct.toFixed(2)}%"></i></div>
+          </div>
+          <div class="fm-breadcrumbs">${crumbs}</div>
         </div>
-        <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>` : ''}
-      <div class="fm-drive">
-        ${quotaStr}
-        <div class="tool-actions">
-          <button type="button" class="tool-btn primary" data-fm="drive-organize">ORGANIZE</button>
-          <button type="button" class="tool-btn" data-fm="drive-sync">SYNC</button>
-          <button type="button" class="tool-btn" data-fm="drive-disconnect">LOG OUT</button>
+        <div class="fm-storage-scroll">
+          <div class="fm-list" id="fmDriveList">${rows}</div>
+          ${fm.preview ? `
+            <div class="fm-preview-head">
+              <b>${escapeHtml(fm.preview.name)}</b>
+              <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
+            </div>
+            <pre class="fm-preview">${escapeHtml(String(fm.preview.text || '').slice(0, 16000))}</pre>` : ''}
         </div>
       </div>`;
   };
@@ -2700,10 +2701,8 @@ function init() {
           <div class="fm-link-hero">
             <div class="fm-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><path d="M12 10.2a2.6 2.6 0 0 1 2.55 2.1 2 2 0 0 1-.25 3.98H9.8a2.2 2.2 0 0 1-.2-4.38A2.6 2.6 0 0 1 12 10.2Z"/></svg></div>
             <h3>LOGIN YOUR GOOGLE DRIVE</h3>
-            <p>Connect your real Google Drive account. JARVIS will use Drive as cloud storage for Projects, Models, App Data and your files.</p>
+            <p>Connect Google Drive to use JARVIS cloud storage.</p>
             <button type="button" class="fm-link-btn" data-fm="drive-connect">SIGN IN WITH GOOGLE</button>
-            <div class="tool-note" style="text-align:center;margin-top:10px">Uses your real Google account · no fake connection</div>
-            ${!Drive.configured() ? '<div class="tool-note" style="text-align:center;margin-top:8px;color:#ffd36a">Owner setup required once: Google OAuth Client ID.</div>' : ''}
           </div>
         </div>`;
     }
@@ -2719,11 +2718,6 @@ function init() {
       <div class="fm-drive">
         <h4>GOOGLE DRIVE <span class="fm-badge ok">CONNECTED</span></h4>
         <div class="tool-note">Linked to your Google account. JARVIS keeps projects, models and app data in your Drive.</div>
-        <div class="tool-actions">
-          <button type="button" class="tool-btn primary" data-fm="drive-sync">SYNC ALL TO DRIVE</button>
-          <button type="button" class="tool-btn" data-fm="drive-list">${fm.showingDrive ? 'HIDE DRIVE FILES' : 'SHOW DRIVE FILES'}</button>
-          <button type="button" class="tool-btn" data-fm="drive-disconnect">DISCONNECT</button>
-        </div>
         ${list}
       </div>`;
   };
@@ -2817,34 +2811,14 @@ function init() {
     if (!fm.root) { openStorage(); return; }
     const body = $('toolBody');
     if (!body) return;
-    body.innerHTML = fm.root === 'jarvis' ? `
-      ${Drive.connected() ? `<div class="fm-toolbar">
-        <button type="button" class="tool-btn" data-fm="newfolder">+ FOLDER</button>
-        <button type="button" class="tool-btn" data-fm="newfile">+ FILE</button>
-        <button type="button" class="tool-btn" data-fm="upload">UPLOAD</button>
-      </div>
-      <input id="fmUpload" class="fm-folder-pick" type="file" multiple>` : ''}
-      ${renderJarvisFiles()}`
-      : renderMobile();
+    body.innerHTML = fm.root === 'jarvis' ? renderJarvisFiles() : renderMobile();
   };
 
   const loadDriveFolder = async (folderId, label) => {
     fm.driveLoading = true; renderStorage();
-    const showStorageLoader = (title, sub) => {
-      const el = $('jarvisLoading'); if (!el) return;
-      if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = title || 'Connecting to storage...';
-      if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = sub || 'Please wait...';
-      el.hidden = false;
-    };
-    const hideStorageLoader = () => { const el=$('jarvisLoading'); if (el) el.hidden = true; };
     try {
       if (!folderId) {
-        const needsSetup = !Drive._structureReadyAt;
-        if (needsSetup) showStorageLoader('Connecting to storage...', 'Creating JARVIS storage folders and files. Please wait.');
-        const st = await Drive.ensureStructure({
-          onProgress: ({done,total,name}) => { if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = `Creating storage folders (${done}/${total}): ${name}`; }
-        });
-        if (needsSetup) hideStorageLoader();
+        const st = await Drive.ensureStructure();
         fm.driveRootId = st.root;
         fm.driveFolders = st.folders;
         folderId = st.root;
@@ -2852,12 +2826,12 @@ function init() {
       }
       fm.driveFolderId = folderId;
       fm.driveFiles = await Drive.list(folderId, { force: !!label });
-      // Quota is non-critical; don't block UI on it.
+      // Quota is non-critical; don't block file browsing.
       Drive.info().then((info) => { fm.driveQuota = info?.storageQuota || null; fm.driveUser = info?.user || null; renderStorage(); }).catch(() => {});
     } catch (err) {
       toast(err.message || 'Could not load Drive.');
       fm.driveFiles = [];
-    } finally { fm.driveLoading = false; hideStorageLoader(); renderStorage(); }
+    } finally { fm.driveLoading = false; renderStorage(); }
   };
 
   const openStorage = (root) => {
@@ -3367,7 +3341,12 @@ function init() {
       }
       try {
         localStorage.setItem('jarvis_open_storage_after_auth','1');
-        toast('Opening Google sign-in…');
+        const el = $('jarvisLoading');
+        if (el) {
+          if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = 'Signing in with Google...';
+          if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = 'Opening secure Google sign-in. Return here after login to connect storage.';
+          el.hidden = false;
+        }
         await Drive.connect();
       } catch (err) { toast(err.message || 'Could not open Google sign-in.'); }
       return;
