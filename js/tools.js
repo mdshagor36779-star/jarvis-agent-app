@@ -4,11 +4,24 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-14-14';
-import { Vault } from './vault.js?v=2026-12-14-14';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-14-16';
+import { Vault } from './vault.js?v=2026-12-14-16';
+import { Drive } from './drive.js?v=2026-12-14-16';
 
-// Tells the app to back the vault up to the account / Drive after a change.
-const notifyVault = () => { try { if (typeof window !== 'undefined') window.__jarvisVaultChanged?.(); } catch { /* ignore */ } };
+// Tells the app to back the vault up to the account after a change.
+// Also mirrors to Google Drive (JARVIS STORAGE) when connected.
+const notifyVault = (path, content) => {
+  try { if (typeof window !== 'undefined') window.__jarvisVaultChanged?.(); } catch {}
+  try {
+    if (typeof window !== 'undefined' && Drive.connected() && path && typeof content === 'string') {
+      const name = String(path).replace(/^\/+/, '').replace(/\//g, '__');
+      Drive.ensureStructure().then((st) => {
+        const folder = String(path).startsWith('/projects') ? (st.folders['Projects'] || st.root) : (st.folders['App Data'] || st.root);
+        return Drive.upload(name, content, folder);
+      }).catch(() => {});
+    }
+  } catch {}
+};
 
 const TOOL_SPECS = [
   {

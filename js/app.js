@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-14';
-import { AudioEngine } from './audio.js?v=2026-12-14-14';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-14';
-import { LiveTts } from './live-tts.js?v=2026-12-14-14';
+} from './store.js?v=2026-12-14-16';
+import { AudioEngine } from './audio.js?v=2026-12-14-16';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-16';
+import { LiveTts } from './live-tts.js?v=2026-12-14-16';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-14';
-import { HUD } from './hud.js?v=2026-12-14-14';
-import { Auth } from './auth.js?v=2026-12-14-14';
-import { VoiceID } from './voice-id.js?v=2026-12-14-14';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-14';
-import { Drive } from './drive.js?v=2026-12-14-14';
-import { ToolServer } from './tool-server.js?v=2026-12-14-14';
+} from './gemini-engine.js?v=2026-12-14-16';
+import { HUD } from './hud.js?v=2026-12-14-16';
+import { Auth } from './auth.js?v=2026-12-14-16';
+import { VoiceID } from './voice-id.js?v=2026-12-14-16';
+import { Vault, formatBytes } from './vault.js?v=2026-12-14-16';
+import { Drive } from './drive.js?v=2026-12-14-16';
+import { ToolServer } from './tool-server.js?v=2026-12-14-16';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2700,8 +2700,10 @@ function init() {
           <div class="fm-link-hero">
             <div class="fm-link-icon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><path d="M12 10.2a2.6 2.6 0 0 1 2.55 2.1 2 2 0 0 1-.25 3.98H9.8a2.2 2.2 0 0 1-.2-4.38A2.6 2.6 0 0 1 12 10.2Z"/></svg></div>
             <h3>LOGIN YOUR GOOGLE DRIVE</h3>
-            <p>Connect your free 15 GB Google Drive account to store Projects, 2D/3D Models, Tools &amp; App Data in the cloud.</p>
-            <button type="button" class="fm-link-btn" data-fm="drive-open">SIGN IN / SIGN UP</button>
+            <p>Connect your real Google Drive account. JARVIS will use Drive as cloud storage for Projects, Models, App Data and your files.</p>
+            <button type="button" class="fm-link-btn" data-fm="drive-connect">SIGN IN WITH GOOGLE</button>
+            <div class="tool-note" style="text-align:center;margin-top:10px">Uses your real Google account · no fake connection</div>
+            ${!Drive.configured() ? '<div class="tool-note" style="text-align:center;margin-top:8px;color:#ffd36a">Owner setup required once: Google OAuth Client ID.</div>' : ''}
           </div>
         </div>`;
     }
@@ -3304,19 +3306,19 @@ function init() {
       return;
     }
     // ---- Google Drive ----
-    if (act === 'drive-open') {
-      const sheet = $('driveConnect');
-      if (sheet) sheet.hidden = false;
-      const scanned = Drive.scanDownloadClientJson?.();
-      if ($('driveJsonStatus')) {
-        $('driveJsonStatus').textContent = scanned?.ok
-          ? `Detected in Download: ${scanned.fileName}`
-          : (Drive.configured() ? 'Google Drive OAuth key saved.' : '');
+    if (act === 'drive-open' || act === 'drive-connect') {
+      if (!Drive.configured() && window.JARVIS_DRIVE_CLIENT_ID) Drive.setClientId(window.JARVIS_DRIVE_CLIENT_ID);
+      if (!Drive.configured()) {
+        const sheet = $('driveConnect');
+        if (sheet) sheet.hidden = false;
+        toast('Google Drive setup is missing.');
+        return;
       }
-      const inp = $('driveClientId');
-      if (inp) inp.value = Drive.clientId() || window.JARVIS_DRIVE_CLIENT_ID || '';
-      const sec = $('driveClientSecret');
-      if (sec) sec.value = Drive.clientSecret?.() || '';
+      try {
+        localStorage.setItem('jarvis_open_storage_after_auth','1');
+        toast('Opening Google sign-in…');
+        await Drive.connect();
+      } catch (err) { toast(err.message || 'Could not open Google sign-in.'); }
       return;
     }
     if (act === 'drive-disconnect') {

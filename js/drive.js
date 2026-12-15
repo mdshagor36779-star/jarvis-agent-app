@@ -15,7 +15,7 @@ const STATE_KEY = 'jarvis_gdrive_oauth_state';
 const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
 const RETURN_KEY = 'jarvis_gdrive_return';
 
-const SCOPE = 'https://www.googleapis.com/auth/drive';
+const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'JARVIS STORAGE';
 const API = 'https://www.googleapis.com/drive/v3';
 const UPLOAD = 'https://www.googleapis.com/upload/drive/v3';
@@ -77,14 +77,10 @@ function saveToken(token, expiresIn, refreshToken = null) {
 }
 
 function redirectUri() {
-  if (!isApkRuntime()) {
-    return location.origin + location.pathname;
-  }
-  const mode = localStorage.getItem(REDIRECT_MODE_KEY) || 'loopback';
-  if (mode === 'loopback') {
-    return localStorage.getItem(LOOPBACK_URI_KEY) || APK_SCHEME_URI;
-  }
-  return mode === 'custom_scheme' ? APK_SCHEME_URI : WEB_RELAY_URI;
+  // Stable redirect URI. Must be added exactly in Google Cloud Console.
+  const p = location.pathname.replace(/index\.html$/, '');
+  const norm = p.endsWith('/') ? p : (p + '/');
+  return location.origin + norm;
 }
 
 function b64Url(bytes) {
@@ -448,59 +444,27 @@ export const Drive = {
     return refreshAccessTokenIfPossible();
   },
 
-  /** Opens real Google Sign-In in the system browser (APK) or current tab (Web). */
+  /** Opens real Google Sign-In. */
   async connect() {
     const clientId = this.clientId();
-    if (!clientId) throw new Error('Import client_secret.json or enter your Google Client ID first.');
+    if (!clientId) throw new Error('Google Drive is not configured.');
     if (currentToken()) return true;
 
-    const apk = isApkRuntime();
-    const state = (apk ? 'apk_' : 'web_') + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const state = 'jv_' + Math.random().toString(36).slice(2) + Date.now().toString(36);
     localStorage.setItem(STATE_KEY, state);
     sessionStorage.setItem(STATE_KEY, state);
     localStorage.setItem(RETURN_KEY, String(Date.now()));
 
-    let mode = this.redirectMode();
-    if (apk && mode === 'loopback' && window.JarvisNative?.startLoopbackOAuth) {
-      const lb = JSON.parse(window.JarvisNative.startLoopbackOAuth());
-      if (lb?.ok && lb.redirectUri) {
-        localStorage.setItem(LOOPBACK_URI_KEY, lb.redirectUri);
-      } else {
-        mode = 'custom_scheme';
-        this.setRedirectMode('custom_scheme');
-      }
-    } else if (apk && mode === 'loopback') {
-      mode = 'custom_scheme';
-    }
-
-    const params = {
+    const params = new URLSearchParams({
       client_id: clientId,
       redirect_uri: redirectUri(),
+      response_type: 'token',
       scope: SCOPE,
       include_granted_scopes: 'true',
       prompt: 'select_account consent',
       state,
-    };
-
-    if (apk && (mode === 'loopback' || mode === 'custom_scheme')) {
-      // Authorization Code + PKCE for Desktop/Installed OAuth clients
-      const pkce = await createPkcePair();
-      localStorage.setItem(VERIFIER_KEY, pkce.verifier);
-      params.response_type = 'code';
-      params.code_challenge = pkce.challenge;
-      params.code_challenge_method = 'S256';
-      params.access_type = 'offline';
-    } else {
-      // Implicit token fallback
-      params.response_type = 'token';
-    }
-
-    const url = AUTH + '?' + new URLSearchParams(params).toString();
-    if (window.JarvisNative && typeof window.JarvisNative.openExternal === 'function') {
-      const opened = window.JarvisNative.openExternal(url);
-      if (!opened) throw new Error('Could not open device browser for Google sign-in.');
-      return true;
-    }
+    });
+    const url = AUTH + '?' + params.toString();
     window.location.href = url;
     return true;
   },

@@ -331,6 +331,20 @@ jobs:
       - name: Sync Capacitor Android
         run: npx cap sync android
 
+      - name: Set Android version (same package, updatable)
+        run: |
+          python3 - <<'PY2'
+          import os, re, time
+          gradle='android/app/build.gradle'
+          s=open(gradle).read()
+          vcode=int(time.strftime('%y%m%d%H'))  # monotonic-ish
+          vname=time.strftime('%Y.%m.%d-%H%M')
+          s=re.sub(r'versionCode\s+\d+', f'versionCode {vcode}', s, count=1)
+          s=re.sub(r'versionName\s+"[^"]+"', f'versionName "{vname}"', s, count=1)
+          open(gradle,'w').write(s)
+          print('versionCode', vcode, 'versionName', vname)
+          PY2
+
       - name: Build Debug APK
         run: |
           mkdir -p ~/.android
