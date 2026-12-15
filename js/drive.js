@@ -81,13 +81,17 @@ function saveToken(token, expiresIn, refreshToken = null) {
 }
 
 function redirectUri() {
-  // For APK we use the public web URL so Google redirects to a real HTTPS page
-  // that can bounce back into the app via the com.jarvis.agent:// custom scheme.
-  // (Google Web OAuth clients do not accept https://localhost as a redirect.)
-  if (isApkRuntime()) return WEB_RELAY_URI;
-  const p = location.pathname.replace(/index\.html$/, '');
-  const norm = p.endsWith('/') ? p : (p + '/');
-  return location.origin + norm;
+  if (!isApkRuntime()) {
+    const p = location.pathname.replace(/index\.html$/, '');
+    const norm = p.endsWith('/') ? p : (p + '/');
+    return location.origin + norm;
+  }
+  const mode = localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay';
+  if (mode === 'loopback') {
+    return localStorage.getItem(LOOPBACK_URI_KEY) || APK_SCHEME_URI;
+  }
+  if (mode === 'custom_scheme') return APK_SCHEME_URI;
+  return WEB_RELAY_URI;
 }
 
 function b64Url(bytes) {
@@ -547,18 +551,40 @@ export const Drive = {
     sessionStorage.setItem(STATE_KEY, state);
     localStorage.setItem(RETURN_KEY, String(Date.now()));
 
-    const params = new URLSearchParams({
+    let mode = this.redirectMode();
+    if (apk && mode === 'loopback' && !silent && window.JarvisNative?.startLoopbackOAuth) {
+      try {
+        const lb = JSON.parse(window.JarvisNative.startLoopbackOAuth());
+        if (lb?.ok && lb.redirectUri) localStorage.setItem(LOOPBACK_URI_KEY, lb.redirectUri);
+        else mode = 'custom_scheme';
+      } catch { mode = 'custom_scheme'; }
+    } else if (apk && mode === 'loopback' && !window.JarvisNative?.startLoopbackOAuth) {
+      mode = 'custom_scheme';
+    }
+
+    const paramsObj = {
       client_id: clientId,
       redirect_uri: redirectUri(),
-      response_type: 'token',
       scope: SCOPE,
       include_granted_scopes: 'true',
       prompt: silent ? 'none' : 'select_account consent',
       state,
-    });
-    const url = AUTH + '?' + params.toString();
+    };
 
-    // APK: open real browser, then relay page bounces back via com.jarvis.agent:// deep link.
+    if (apk && !silent && (mode === 'loopback' || mode === 'custom_scheme')) {
+      const pkce = await createPkcePair();
+      localStorage.setItem(VERIFIER_KEY, pkce.verifier);
+      paramsObj.response_type = 'code';
+      paramsObj.code_challenge = pkce.challenge;
+      paramsObj.code_challenge_method = 'S256';
+      paramsObj.access_type = 'offline';
+    } else {
+      paramsObj.response_type = 'token';
+    }
+
+    const url = AUTH + '?' + new URLSearchParams(paramsObj).toString();
+
+    // APK: open real browser, then loopback or relay returns via com.jarvis.agent:// deep link.
     if (apk && window.JarvisNative && typeof window.JarvisNative.openExternal === 'function') {
       const opened = window.JarvisNative.openExternal(url);
       if (!opened) throw new Error('Could not open browser for Google sign-in.');
@@ -690,6 +716,8 @@ export const Drive = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parent] }),
     });
+    try { listCache.delete('list:' + parent); } catch {}
+    try { dirCache.delete(parent + ':' + String(name)); } catch {}
     return res.json();
   },
 

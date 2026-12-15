@@ -1270,6 +1270,8 @@ main.app {
 }
 .fm-storage-head .fm-chips{margin-top:9px;margin-bottom:0;flex:none;overflow-x:auto;scrollbar-width:none;}
 .fm-storage-head .fm-chips::-webkit-scrollbar{display:none;}
+.fm-storage-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;}
+.fm-storage-actions .tool-btn{flex:1 1 auto;min-height:34px;padding:6px 10px;font-size:11px;text-align:center;}
 .fm-storage-head .fm-path{margin-top:7px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
 .fm-breadcrumbs{display:flex;align-items:center;gap:5px;overflow-x:auto;white-space:nowrap;margin-top:9px;padding-bottom:2px;scrollbar-width:none;}
 .fm-breadcrumbs::-webkit-scrollbar{display:none;}
