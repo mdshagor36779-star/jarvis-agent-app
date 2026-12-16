@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-16-01` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-16-02` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,14 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-16 — `2026-12-16-02` (Direct account creation — no verification/access gate)
+- **What was wrong** (user report from the installed APK): clicking **Create account** left the button on `CREATING…` forever. Logging in with the same credentials worked and showed the **Verify your email** panel, and entering the app showed `PRIVATE / ACCESS RESTRICTED — This JARVIS workspace is private. Your account is not on the owner list.`; owner phone accounts are `p<number>@jarvis-user.local`, never in the old Gmail allowlist.
+- **Fixes implemented**:
+  - `js/auth.js`: `signUp()` no longer lets `saveProfile()`'s Firestore write block account creation — wrapped in a 3 s `Promise.race` with try/catch. The Firebase Auth account is already created at that point, so the UI can no longer hang on `CREATING…` because of a slow/flaky Firestore.
+  - `js/app.js`: removed **all** email-verification gates — in `handleAuthSubmit()` (login + signup early returns), `handleAuthUser()` and `boot()` (`earlySync` gate + boot-time verify panel). New accounts now go straight into the app; the verification email is still sent in the background but is never blocking. Removed the now-unused `needsEmailVerification()`.
+  - `js/app.js`/`css/hud.css`: in-app private/owner allowlist and its `ACCESS RESTRICTED` panel were already removed in `2026-12-16-01`; confirmed no `PRIVATE_OWNER_KEYS`/`showPrivateBlocked`/`private-block` references remain.
+  - Cache stamp bumped `2026-12-16-01` -> `2026-12-16-02` across `index.html`, `sw.js`, `js/*.js` and `SW_BUILD`.
 
 ### 2026-12-16 — `2026-12-16-01` (Removed in-app private gate, cache bust, APK signature verification)
 - **What was wrong**: A client-side `PRIVATE_OWNER_KEYS` / `showPrivateBlocked()` gate in `js/app.js` blocked the owner's own app and web access whenever the signed-in Firebase email did not match the hard-coded list. The user asked for the **repository/server** to be private, not for the app itself to be locked.

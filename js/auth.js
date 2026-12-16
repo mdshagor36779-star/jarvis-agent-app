@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-16-01';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-16-02';
 
 let app = null;
 let auth = null;
@@ -93,18 +93,27 @@ export const Auth = {
     if (!email) throw new Error('Enter a valid Gmail/number.');
     if (!password || password.length < 6) throw new Error('Password must be at least 6 characters.');
     const cred = await authMod.createUserWithEmailAndPassword(auth, email, password);
+    // Verification mail is best-effort only: it must never hold the create
+    // button in "CREATING…" forever.
     if (method !== 'phone' && authMod.sendEmailVerification) {
       try { await authMod.sendEmailVerification(cred.user); } catch {}
     }
     // Mark accounts that came through the explicit "Create account" flow. A
     // login can then tell a real account from an old auto-created test entry.
-    await this.saveProfile(cred.user, {
-      method,
-      identifier: String(identifier || '').trim(),
-      accountKind: 'registered',
-      verifiedEmailRequired: method !== 'phone',
-      workspaceAt: Date.now(),
-    });
+    // Firestore can retry forever when the network is flaky, so bound this
+    // write too — the Firebase Auth account already exists at this point.
+    try {
+      await Promise.race([
+        this.saveProfile(cred.user, {
+          method,
+          identifier: String(identifier || '').trim(),
+          accountKind: 'registered',
+          verifiedEmailRequired: method !== 'phone',
+          workspaceAt: Date.now(),
+        }),
+        new Promise(resolve => setTimeout(resolve, 3000)),
+      ]);
+    } catch (e) { console.warn('profile save skipped:', e?.code || e); }
     return cred.user;
   },
 

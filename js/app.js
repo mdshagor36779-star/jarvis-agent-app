@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-16-01';
-import { AudioEngine } from './audio.js?v=2026-12-16-01';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-01';
-import { LiveTts } from './live-tts.js?v=2026-12-16-01';
+} from './store.js?v=2026-12-16-02';
+import { AudioEngine } from './audio.js?v=2026-12-16-02';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-02';
+import { LiveTts } from './live-tts.js?v=2026-12-16-02';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-16-01';
-import { HUD } from './hud.js?v=2026-12-16-01';
-import { Auth } from './auth.js?v=2026-12-16-01';
-import { VoiceID } from './voice-id.js?v=2026-12-16-01';
-import { Vault, formatBytes } from './vault.js?v=2026-12-16-01';
-import { Drive } from './drive.js?v=2026-12-16-01';
-import { ToolServer } from './tool-server.js?v=2026-12-16-01';
+} from './gemini-engine.js?v=2026-12-16-02';
+import { HUD } from './hud.js?v=2026-12-16-02';
+import { Auth } from './auth.js?v=2026-12-16-02';
+import { VoiceID } from './voice-id.js?v=2026-12-16-02';
+import { Vault, formatBytes } from './vault.js?v=2026-12-16-02';
+import { Drive } from './drive.js?v=2026-12-16-02';
+import { ToolServer } from './tool-server.js?v=2026-12-16-02';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1817,10 +1817,6 @@ function validateAuthInput(identifier, password) {
 function showAuth() { const h=$('authHost'); if(h) h.hidden=false; }
 function hideAuth() { const h=$('authHost'); if(h) h.hidden=true; setAuthMsg(''); hideVerifyBox(); hideOtpBox(); }
 
-function needsEmailVerification(user) {
-  return !!(user && user.email && !user.email.endsWith('@jarvis-user.local') && !user.emailVerified);
-}
-
 let pendingOtpSession = null;
 function setOtpMsg(msg, ok = false) {
   const el = $('authOtpMsg');
@@ -2127,13 +2123,6 @@ async function handleAuthSubmit() {
     let signedIn = null;
     if (authMode === 'login') {
       signedIn = await Auth.signIn({ method: authMethod, identifier, password });
-      if (needsEmailVerification(signedIn)) {
-        authSubmitInFlight = false;
-        setAuthBusy(false);
-        try { await Auth.resendVerification(); } catch {}
-        showVerifyBox(signedIn.email);
-        return;
-      }
       const alreadyKnown = await isKnownIdentifier(authMethod, identifier);
       if (!alreadyKnown) {
         let data;
@@ -2167,13 +2156,6 @@ async function handleAuthSubmit() {
         return;
       }
       signedIn = await Auth.signUp({ method: authMethod, identifier, password });
-      if (needsEmailVerification(signedIn)) {
-        await rememberIdentifier(authMethod, identifier);
-        authSubmitInFlight = false;
-        setAuthBusy(false);
-        showVerifyBox(signedIn.email);
-        return;
-      }
     }
     await rememberIdentifier(authMethod, identifier);
     if (signedIn?.uid) resetWorkspaceForSwitch(signedIn.uid);
@@ -3909,7 +3891,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-16-01';
+    const SW_BUILD = '2026-12-16-02';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4304,12 +4286,6 @@ function handleAuthUser(user) {
     // never slip into the app.
     if (authSubmitInFlight) return;
     restoringSession = false;
-    if (needsEmailVerification(user)) {
-      _authHandledUser = false;
-      showVerifyBox(user.email);
-      finishBootLoader();
-      return;
-    }
     try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
     if (user.email) {
       if (user.email.endsWith('@jarvis-user.local')) {
@@ -4373,7 +4349,7 @@ async function boot() {
 
   const user = Auth.currentUser();
   let earlySync = null;
-  if (user && !needsEmailVerification(user)) {
+  if (user) {
     resetWorkspaceForSwitch(user.uid);
     earlySync = syncCloudToLocal().then(() => { Store.reloadFromStorage(); }).catch(() => {});
   }
@@ -4409,12 +4385,6 @@ async function boot() {
   }
 
   if (user) {
-    if (needsEmailVerification(user)) {
-      bindAuthListener();
-      showVerifyBox(user.email);
-      finishBootLoader();
-      return;
-    }
     localStorage.setItem('jarvis_had_session', '1');
     _authHandledUser = true;
     hideAuth();
