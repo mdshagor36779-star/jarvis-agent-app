@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-16-03';
-import { AudioEngine } from './audio.js?v=2026-12-16-03';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-03';
-import { LiveTts } from './live-tts.js?v=2026-12-16-03';
+} from './store.js?v=2026-12-16-04';
+import { AudioEngine } from './audio.js?v=2026-12-16-04';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-04';
+import { LiveTts } from './live-tts.js?v=2026-12-16-04';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-16-03';
-import { HUD } from './hud.js?v=2026-12-16-03';
-import { Auth } from './auth.js?v=2026-12-16-03';
-import { VoiceID } from './voice-id.js?v=2026-12-16-03';
-import { Vault, formatBytes } from './vault.js?v=2026-12-16-03';
-import { Drive } from './drive.js?v=2026-12-16-03';
-import { ToolServer } from './tool-server.js?v=2026-12-16-03';
+} from './gemini-engine.js?v=2026-12-16-04';
+import { HUD } from './hud.js?v=2026-12-16-04';
+import { Auth } from './auth.js?v=2026-12-16-04';
+import { VoiceID } from './voice-id.js?v=2026-12-16-04';
+import { Vault, formatBytes } from './vault.js?v=2026-12-16-04';
+import { Drive } from './drive.js?v=2026-12-16-04';
+import { ToolServer } from './tool-server.js?v=2026-12-16-04';
 
 const $ = (id) => document.getElementById(id);
 
@@ -3081,6 +3081,7 @@ function init() {
   });
 
   let _loaderShownAt = 0;
+  let _loaderWatchdog = 0;
   const showStorageLoader = (title, sub) => {
     const el = $('jarvisLoading');
     if (!el) return;
@@ -3088,16 +3089,35 @@ function init() {
     if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = title || 'Connecting to storage...';
     if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = sub || 'Please wait...';
     el.hidden = false;
+    // Hard watchdog: if the OAuth return never reaches us, never leave the
+    // user staring at a sign-in loader forever.
+    clearTimeout(_loaderWatchdog);
+    _loaderWatchdog = setTimeout(() => {
+      const cur = $('jarvisLoading');
+      if (cur && !cur.hidden && !Drive.connected() && !fm.drivePreparing) {
+        hideStorageLoader();
+        toast('Google sign-in was not completed. Try connecting again.');
+      }
+    }, 30000);
   };
-  const hideStorageLoader = () => { _loaderShownAt = 0; const el=$('jarvisLoading'); if (el) el.hidden = true; };
+  const hideStorageLoader = () => {
+    clearTimeout(_loaderWatchdog);
+    _loaderShownAt = 0;
+    const el = $('jarvisLoading');
+    if (el) el.hidden = true;
+  };
 
-  window.addEventListener('focus', () => {
+  const checkStaleLoader = () => {
     const el = $('jarvisLoading');
     if (el && !el.hidden && _loaderShownAt && Date.now() - _loaderShownAt > 1200) {
       setTimeout(() => {
         if (!Drive.connected() && !fm.drivePreparing) hideStorageLoader();
       }, 900);
     }
+  };
+  window.addEventListener('focus', checkStaleLoader);
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') checkStaleLoader();
   });
 
   async function prepareDriveStorage(message) {
@@ -3891,7 +3911,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-16-03';
+    const SW_BUILD = '2026-12-16-04';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

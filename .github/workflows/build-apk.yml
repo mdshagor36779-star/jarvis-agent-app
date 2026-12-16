@@ -244,12 +244,21 @@ jobs:
                   try {
                       if (getBridge() != null && getBridge().getWebView() != null) {
                           final String url = pendingOAuthUrl;
-                          pendingOAuthUrl = null;
                           String safe = url.replace("\\", "\\\\").replace("'", "\\'");
+                          // Persist before delivery: if the WebView reloads after the deep
+                          // link, drive.js replays it and the sign-in loader always ends.
                           getBridge().getWebView().evaluateJavascript(
-                              "if(window.__jarvisOAuthCallback){window.__jarvisOAuthCallback('" + safe + "');}",
-                              null
-                          );
+                              "try{localStorage.setItem('jarvis_pending_oauth_url','" + safe + "')}catch(e){}", null);
+                          getBridge().getWebView().evaluateJavascript(
+                              "(function(){if(typeof window.__jarvisOAuthCallback==='function'){window.__jarvisOAuthCallback('" + safe + "');return 'ok';}return 'pending';})()",
+                              value -> {
+                                  if (value != null && value.contains("ok")) {
+                                      pendingOAuthUrl = null;
+                                      try { getBridge().getWebView().evaluateJavascript("try{localStorage.removeItem('jarvis_pending_oauth_url')}catch(e){}", null); } catch (Exception ignored) { }
+                                  } else {
+                                      new Handler(Looper.getMainLooper()).postDelayed(this::deliverPendingOAuth, 300);
+                                  }
+                              });
                           return;
                       }
                   } catch (Exception ignored) { }

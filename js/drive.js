@@ -170,7 +170,7 @@ function parseOAuthParams(hashStr, searchStr) {
 
 const _oauthReturned = parseOAuthParams(location.hash, location.search);
 
-async function exchangeAuthCode(code) {
+async function exchangeAuthCode(code, redirectOverride = '') {
   const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';
   const clientSecret = localStorage.getItem(SECRET_KEY) || '';
   const verifier = localStorage.getItem(VERIFIER_KEY) || '';
@@ -180,7 +180,9 @@ async function exchangeAuthCode(code) {
     code,
     code_verifier: verifier,
     grant_type: 'authorization_code',
-    redirect_uri: redirectUri(),
+    // The code in an APK deep link was issued for the web relay page, even if
+    // a stale loopback/custom-scheme mode is still saved locally.
+    redirect_uri: redirectOverride || redirectUri(),
   };
   if (clientSecret) paramsObj.client_secret = clientSecret;
   const body = new URLSearchParams(paramsObj);
@@ -281,13 +283,28 @@ window.__jarvisOAuthCallback = async (callbackUrl) => {
     }
     const code = queryParams.get('code');
     if (code) {
-      await exchangeAuthCode(code);
+      await exchangeAuthCode(code, WEB_RELAY_URI);
+      localStorage.removeItem(STATE_KEY);
+      localStorage.removeItem(VERIFIER_KEY);
       oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
     }
   } catch (e) {
     oauthListeners.forEach(fn => { try { fn({ ok: false, error: e.message || 'OAuth callback error' }); } catch {} });
   }
 };
+
+// The native deep link can arrive before this module has loaded. Android also
+// stores the URL in localStorage as a fallback; replay it once we are ready so
+// the sign-in loader is always replaced by the folder-creation panel.
+(function replayPendingOAuth() {
+  let pending = '';
+  try { pending = localStorage.getItem('jarvis_pending_oauth_url') || ''; } catch {}
+  if (!pending) return;
+  try { localStorage.removeItem('jarvis_pending_oauth_url'); } catch {}
+  setTimeout(() => {
+    try { window.__jarvisOAuthCallback(pending); } catch (e) { console.warn(e); }
+  }, 300);
+})();
 
 // Also handle ?code= return in normal web browser
 (async () => {
