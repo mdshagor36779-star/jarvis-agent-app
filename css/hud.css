@@ -1182,15 +1182,6 @@ main.app {
   main.app { max-width: calc(620px * var(--s, 1)); }
 }
 
-/* Private access gate */
-.private-block[hidden]{display:none!important;}
-.private-block{position:fixed;inset:0;z-index:13000;display:flex;align-items:center;justify-content:center;padding:22px;background:radial-gradient(circle at 50% 40%,#063049,#02060d 70%);}
-.private-card{width:min(100%,420px);text-align:center;border:1px solid rgba(25,200,255,.28);border-radius:18px;padding:26px 22px;background:rgba(3,16,26,.94);box-shadow:0 18px 50px rgba(0,0,0,.45);}
-.private-badge{display:inline-block;padding:5px 12px;border-radius:999px;border:1px solid rgba(255,120,120,.4);color:#ffb6b6;font-size:10px;letter-spacing:.2em;margin-bottom:14px;}
-.private-card h2{font-family:Orbitron,sans-serif;font-size:16px;letter-spacing:.14em;color:#d8fbff;margin-bottom:10px;}
-.private-card p{color:#8fd6ea;font-size:12px;line-height:1.6;margin-bottom:8px;}
-.private-card small{display:block;color:#5fa5bd;font-size:11px;margin-bottom:20px;word-break:break-all;}
-
 /* Storage connecting/loading panel */
 .jarvis-loading[hidden]{display:none !important;}
 .jarvis-loading{

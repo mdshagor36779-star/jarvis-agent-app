@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-14-22';
-import { AudioEngine } from './audio.js?v=2026-12-14-22';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-14-22';
-import { LiveTts } from './live-tts.js?v=2026-12-14-22';
+} from './store.js?v=2026-12-16-01';
+import { AudioEngine } from './audio.js?v=2026-12-16-01';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-01';
+import { LiveTts } from './live-tts.js?v=2026-12-16-01';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-14-22';
-import { HUD } from './hud.js?v=2026-12-14-22';
-import { Auth } from './auth.js?v=2026-12-14-22';
-import { VoiceID } from './voice-id.js?v=2026-12-14-22';
-import { Vault, formatBytes } from './vault.js?v=2026-12-14-22';
-import { Drive } from './drive.js?v=2026-12-14-22';
-import { ToolServer } from './tool-server.js?v=2026-12-14-22';
+} from './gemini-engine.js?v=2026-12-16-01';
+import { HUD } from './hud.js?v=2026-12-16-01';
+import { Auth } from './auth.js?v=2026-12-16-01';
+import { VoiceID } from './voice-id.js?v=2026-12-16-01';
+import { Vault, formatBytes } from './vault.js?v=2026-12-16-01';
+import { Drive } from './drive.js?v=2026-12-16-01';
+import { ToolServer } from './tool-server.js?v=2026-12-16-01';
 
 const $ = (id) => document.getElementById(id);
 
@@ -3909,7 +3909,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-12-netonly-9';
+    const SW_BUILD = '2026-12-16-01';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4297,44 +4297,6 @@ function bindAuthListener() {
   Auth.onChange(handleAuthUser);
 }
 
-// PRIVATE ACCESS: only these accounts may open the web/APK workspace.
-// Add another owner Gmail here if needed.
-const PRIVATE_OWNER_KEYS = new Set([
-  'habib1yt12345759@gmail.com',
-  'mdhabib36779@gmail.com',
-]);
-
-function isPrivateOwner(user) {
-  const email = String(user?.email || '').trim().toLowerCase();
-  return PRIVATE_OWNER_KEYS.has(email);
-}
-
-function showPrivateBlocked(user) {
-  hideAuth();
-  finishBootLoader();
-  document.documentElement.classList.remove('intro', 'lock');
-  let host = $('jarvisPrivateBlock');
-  if (!host) {
-    host = document.createElement('div');
-    host.id = 'jarvisPrivateBlock';
-    host.className = 'private-block';
-    document.body.appendChild(host);
-  }
-  host.innerHTML = `
-    <div class="private-card">
-      <div class="private-badge">PRIVATE</div>
-      <h2>ACCESS RESTRICTED</h2>
-      <p>This JARVIS workspace is private. Your account is not on the owner list.</p>
-      <small>${escapeHtml(user?.email || 'Unknown account')}</small>
-      <button type="button" id="btnPrivateSignOut" class="tool-btn primary">SIGN OUT</button>
-    </div>`;
-  host.querySelector('#btnPrivateSignOut')?.addEventListener('click', async () => {
-    try { await Auth.signOut(); } catch {}
-    host?.remove();
-    location.reload();
-  });
-}
-
 function handleAuthUser(user) {
   if (user) {
     // The explicit login handler validates the account and workspace first;
@@ -4346,11 +4308,6 @@ function handleAuthUser(user) {
       _authHandledUser = false;
       showVerifyBox(user.email);
       finishBootLoader();
-      return;
-    }
-    if (!isPrivateOwner(user)) {
-      _authHandledUser = false;
-      showPrivateBlocked(user);
       return;
     }
     try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
