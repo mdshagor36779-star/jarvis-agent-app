@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-16-04';
-import { AudioEngine } from './audio.js?v=2026-12-16-04';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-04';
-import { LiveTts } from './live-tts.js?v=2026-12-16-04';
+} from './store.js?v=2026-12-16-05';
+import { AudioEngine } from './audio.js?v=2026-12-16-05';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-05';
+import { LiveTts } from './live-tts.js?v=2026-12-16-05';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-16-04';
-import { HUD } from './hud.js?v=2026-12-16-04';
-import { Auth } from './auth.js?v=2026-12-16-04';
-import { VoiceID } from './voice-id.js?v=2026-12-16-04';
-import { Vault, formatBytes } from './vault.js?v=2026-12-16-04';
-import { Drive } from './drive.js?v=2026-12-16-04';
-import { ToolServer } from './tool-server.js?v=2026-12-16-04';
+} from './gemini-engine.js?v=2026-12-16-05';
+import { HUD } from './hud.js?v=2026-12-16-05';
+import { Auth } from './auth.js?v=2026-12-16-05';
+import { VoiceID } from './voice-id.js?v=2026-12-16-05';
+import { Vault, formatBytes } from './vault.js?v=2026-12-16-05';
+import { Drive } from './drive.js?v=2026-12-16-05';
+import { ToolServer } from './tool-server.js?v=2026-12-16-05';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2033,8 +2033,9 @@ async function restoreVaultFromCloud() {
 
 window.__jarvisVaultChanged = () => { try { scheduleCloudSave(); } catch {} };
 
-// Mirror every JARVIS vault file and the live app-data snapshot into Google Drive
-// so the "App Data" / "Projects" folders really contain the app's data.
+// Mirror every JARVIS vault file into the SAME folder hierarchy in Google Drive.
+// /projects/<name>/... -> Projects/<name>/...  (one folder per project, no mixing)
+// /data|notes|exports/... -> App Data/<same folder>/...
 let _driveMirrorRunning = false;
 window.__jarvisMirrorDrive = async () => {
   if (_driveMirrorRunning || !Drive.connected()) return;
@@ -2043,6 +2044,7 @@ window.__jarvisMirrorDrive = async () => {
     const st = await Drive.ensureStructure();
     const appData = st.folders['App Data'] || st.root;
     const projects = st.folders['Projects'] || st.root;
+    const out = [];
     const walk = (dir) => {
       for (const e of Vault.list(dir)) {
         if (e.dir) walk(e.path);
@@ -2052,12 +2054,18 @@ window.__jarvisMirrorDrive = async () => {
         }
       }
     };
-    const out = [];
     walk('/');
     for (const f of out) {
-      const name = f.path.replace(/^\/+/, '').replace(/\//g, '__');
-      const folder = f.path.startsWith('/projects') ? projects : appData;
-      try { await Drive.upload(name, f.text, folder); } catch {}
+      const seg = String(f.path).replace(/^\/+/, '').split('/').filter(Boolean);
+      const isProject = seg[0] === 'projects';
+      const chain = isProject ? seg.slice(1) : seg;
+      const name = chain.pop();
+      if (!name) continue;
+      const base = isProject ? projects : appData;
+      try {
+        const parent = chain.length ? await Drive.ensurePath(base, chain.join('/')) : base;
+        await Drive.upload(name, f.text, parent);
+      } catch {}
     }
     const snapshot = {
       savedAt: Date.now(),
@@ -2070,6 +2078,48 @@ window.__jarvisMirrorDrive = async () => {
     try { await Drive.upload('jarvis-appdata.json', JSON.stringify(snapshot, null, 2), appData); } catch {}
     try { window.__jarvisRefreshStorage?.(); } catch {}
   } catch {} finally { _driveMirrorRunning = false; }
+};
+
+// Reverse direction: anything stored directly in Drive must also appear in
+// JARVIS STORAGE. Only downloads files whose text actually differs, so the
+// mirror above and this importer never ping-pong.
+let _driveSyncRunning = false;
+window.__jarvisSyncFromDrive = async () => {
+  if (_driveSyncRunning || !Drive.connected()) return 0;
+  _driveSyncRunning = true;
+  let count = 0;
+  const put = async (vpath, item) => {
+    try {
+      const text = await Drive.download(item.id);
+      const cur = Vault.read(vpath);
+      if (cur && cur.text === text) return;
+      Vault.mkdir(vpath.slice(0, vpath.lastIndexOf('/')) || '/');
+      Vault.write(vpath, text);
+      count++;
+    } catch {}
+  };
+  const walk = async (folderId, prefix, depth) => {
+    if (depth > 6) return;
+    let items = [];
+    try { items = await Drive.list(folderId, { force: true }); } catch { return; }
+    for (const it of items) {
+      if (it.dir) await walk(it.id, prefix + '/' + it.name, depth + 1);
+      else if (it.name !== 'jarvis-appdata.json') await put(prefix + '/' + it.name, it);
+    }
+  };
+  try {
+    const st = await Drive.ensureStructure();
+    await walk(st.folders['Projects'] || st.root, '/projects', 0);
+    const ad = st.folders['App Data'] || st.root;
+    let adItems = [];
+    try { adItems = await Drive.list(ad, { force: true }); } catch {}
+    for (const it of adItems) {
+      if (it.dir) await walk(it.id, '/' + it.name, 0);
+      else if (it.name !== 'jarvis-appdata.json') await put('/data/' + it.name, it);
+    }
+    if (count) { try { window.__jarvisRefreshStorage?.(); } catch {} }
+  } catch {} finally { _driveSyncRunning = false; }
+  return count;
 };
 
 async function flushCloudSave() {
@@ -3012,6 +3062,10 @@ function init() {
     renderStorage();
     if (root === 'jarvis' && Drive.connected() && !fm.drivePreparing) {
       loadDriveFolder(fm.driveFolderId || null, preservePath);
+      // Pull anything added directly in Drive into the app, then show it.
+      Promise.resolve(window.__jarvisSyncFromDrive?.()).then((n) => {
+        if (n && fm.root === 'jarvis') loadDriveFolder(fm.driveFolderId || null, true);
+      }).catch(() => {});
     }
   };
 
@@ -3139,6 +3193,9 @@ function init() {
       fm.drivePrepareText = 'Syncing App Data & Projects to Google Drive…';
       if (fm.root === 'jarvis') renderStorage();
       await window.__jarvisMirrorDrive?.();
+      fm.drivePrepareText = 'Pulling files stored in Drive into JARVIS STORAGE…';
+      if (fm.root === 'jarvis') renderStorage();
+      await window.__jarvisSyncFromDrive?.();
       fm.drivePrepareText = 'JARVIS Drive folders are ready.';
     } finally {
       // Folder creation finishes in Drive even if the user left JARVIS STORAGE.
@@ -3911,7 +3968,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-16-04';
+    const SW_BUILD = '2026-12-16-05';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

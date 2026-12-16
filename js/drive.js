@@ -738,12 +738,16 @@ export const Drive = {
     return res.json();
   },
 
-  async ensureSubfolder(path) {
-    let parent = await rootFolder();
+  async ensurePath(parentId, path) {
+    let parent = parentId || await rootFolder();
     for (const part of String(path || '').split('/').filter(Boolean)) {
       parent = await ensureFolder(part, parent);
     }
     return parent;
+  },
+
+  async ensureSubfolder(path) {
+    return this.ensurePath(await rootFolder(), path);
   },
 
   async upload(name, text, parentId) {
