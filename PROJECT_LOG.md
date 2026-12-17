@@ -42,6 +42,13 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
+### 2026-12-17 — `2026-12-17-04` (Storage action buttons removed + folder-create progress panel)
+- User requested: remove Upload/Sync/Log out buttons from JARVIS storage header (they came back) and show folder-creation progress in the same sign-in box area while creating Drive folders.
+- `js/app.js`: removed `UPLOAD`, `SYNC APP`, `LOG OUT` buttons and hidden file input from JARVIS storage head; kept `+ FOLDER` only.
+- `js/app.js`: `prepareDriveStorage()` now updates the in-storage panel with live progress (`Creating Drive folders (done/total): name`) and closes panel after completion.
+- `js/app.js`: OAuth return path now waits briefly for connected state, then runs folder-create panel + folder load (avoids instant false "sign not complete").
+- Build stamp bumped to `2026-12-17-04`.
+
 ### 2026-12-17 — `2026-12-17-03` (Remove OAuth return loading UI + reliable app return/deep-link handling)
 - User reported: after Google account confirm, success screen shows but `Go back to app` does not return to APK; manual back shows sign-in not complete; loading UI appears on URL page before success screen.
 - `index.html`: added early inline guard for APK OAuth return URLs (`state=apk_...`) to hide boot/auth/app immediately and force black background before modules load (removes loading UI on return URL page).

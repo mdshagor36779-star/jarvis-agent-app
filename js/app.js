@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-17-03';
-import { AudioEngine } from './audio.js?v=2026-12-17-03';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-03';
-import { LiveTts } from './live-tts.js?v=2026-12-17-03';
+} from './store.js?v=2026-12-17-04';
+import { AudioEngine } from './audio.js?v=2026-12-17-04';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-04';
+import { LiveTts } from './live-tts.js?v=2026-12-17-04';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-17-03';
-import { HUD } from './hud.js?v=2026-12-17-03';
-import { Auth } from './auth.js?v=2026-12-17-03';
-import { VoiceID } from './voice-id.js?v=2026-12-17-03';
-import { Vault, formatBytes } from './vault.js?v=2026-12-17-03';
-import { Drive } from './drive.js?v=2026-12-17-03';
-import { ToolServer } from './tool-server.js?v=2026-12-17-03';
+} from './gemini-engine.js?v=2026-12-17-04';
+import { HUD } from './hud.js?v=2026-12-17-04';
+import { Auth } from './auth.js?v=2026-12-17-04';
+import { VoiceID } from './voice-id.js?v=2026-12-17-04';
+import { Vault, formatBytes } from './vault.js?v=2026-12-17-04';
+import { Drive } from './drive.js?v=2026-12-17-04';
+import { ToolServer } from './tool-server.js?v=2026-12-17-04';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2846,11 +2846,7 @@ function init() {
           <div class="fm-breadcrumbs">${crumbs}</div>
           <div class="fm-storage-actions">
             <button type="button" class="tool-btn" data-fm="newfolder">+ FOLDER</button>
-            <button type="button" class="tool-btn primary" data-fm="upload">UPLOAD</button>
-            <button type="button" class="tool-btn" data-fm="drive-sync">SYNC APP</button>
-            <button type="button" class="tool-btn" data-fm="drive-disconnect">LOG OUT</button>
           </div>
-          <input id="fmUpload" class="fm-folder-pick" type="file" multiple>
           ${fmPanelHtml()}
         </div>
         <div class="fm-storage-scroll">
@@ -3236,16 +3232,14 @@ function init() {
       const st = await Drive.ensureStructure({
         force: true,
         onProgress: ({ done, total, name }) => {
-          fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', `Creating Drive folders (${done}/${total}): ${name}`);
+          const d = Number(done || 0);
+          const tCount = Number(total || 0);
+          fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', `Creating Drive folders (${d}/${tCount}): ${name || ''}`);
         }
       });
       fm.driveRootId = st.root;
       fm.driveFolders = st.folders;
-      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Syncing App Data & Projects to Google Drive…');
-      await window.__jarvisMirrorDrive?.();
-      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Pulling files stored in Drive into JARVIS STORAGE…');
-      await window.__jarvisSyncFromDrive?.();
-      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'JARVIS Drive folders are ready.');
+      fmSetPanel('preparing', 'JARVIS STORAGE READY', 'Drive folders created. Opening storage…');
     } finally {
       // Folder creation finishes in Drive even if the user left JARVIS STORAGE.
       fmClearPanel();
@@ -3301,13 +3295,22 @@ function init() {
       // Came back from OAuth page but token/return handling may still be in flight.
       openStorage('jarvis', true);
       fmSetPanel('signing', 'COMPLETING SIGN IN', 'Checking Google Drive sign-in result…');
-      setTimeout(() => {
-        if (Drive.connected()) return;
+      setTimeout(async () => {
+        if (Drive.connected()) {
+          fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
+          try {
+            await prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…');
+            await loadDriveFolder(null, true);
+          } catch (e) {
+            fmSetPanel('failed', 'STORAGE SETUP FAILED', e?.message || 'Could not prepare Drive storage.');
+          }
+          return;
+        }
         if (fm.drivePanel === 'signing' && !fm.drivePreparing) {
           fmSetPanel('failed', 'SIGN IN FAILED', 'Google sign-in was cancelled or not completed. Sign in again to connect storage.');
           toast('Google sign-in was not completed.');
         }
-      }, 5000);
+      }, 2200);
     } else if (authFlagFresh) {
       // Abandoned sign-in with no return params: report it, but stay on Home.
       toast('Google sign-in was not completed.');
@@ -4033,7 +4036,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-17-03';
+    const SW_BUILD = '2026-12-17-04';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

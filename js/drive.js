@@ -128,8 +128,12 @@ async function createPkcePair() {
 }
 
 function bounceToApkIfNeeded(hash, search) {
-  const params = new URLSearchParams((hash || '').replace(/^#/, '') || (search || '').replace(/^\?/, ''));
+  const rawHash = String(hash || '').replace(/^#/, '');
+  const rawSearch = String(search || '').replace(/^\?/, '');
+  const params = new URLSearchParams(rawHash || rawSearch);
   const st = params.get('state') || '';
+  const hasError = params.get('error');
+  const hasToken = rawHash.includes('access_token=') || rawSearch.includes('access_token=') || rawSearch.includes('code=');
   if (!isApkRuntime() && st.startsWith('apk_')) {
     const tail = (search || '') + (hash || '');
     const targetNew = `com.jarvis.assistant.android://oauth2redirect${tail}`;
