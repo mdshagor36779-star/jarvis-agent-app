@@ -98,7 +98,7 @@ jobs:
             }
             if (!xml.includes("oauth2redirect")) {
               xml = xml.replace("</activity>",
-                `    <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="com.jarvis.agent" android:host="oauth2redirect" />\n            </intent-filter>\n        </activity>`);
+                `    <intent-filter>\n                <action android:name="android.intent.action.VIEW" />\n                <category android:name="android.intent.category.DEFAULT" />\n                <category android:name="android.intent.category.BROWSABLE" />\n                <data android:scheme="com.jarvis.assistant.android" android:host="oauth2redirect" />\n            </intent-filter>\n        </activity>`);
             }
             fs.writeFileSync(process.argv[1], xml);
           ' "$MANIFEST"
@@ -233,7 +233,7 @@ jobs:
                   Uri data = intent.getData();
                   if (data == null) return;
                   String url = data.toString();
-                  if (url.startsWith("com.jarvis.agent://oauth2redirect") || url.startsWith("com.jarvis.agent:/oauth2redirect")) {
+                  if (url.startsWith("com.jarvis.assistant.android://oauth2redirect") || url.startsWith("com.jarvis.assistant.android:/oauth2redirect") || url.startsWith("com.jarvis.agent://oauth2redirect") || url.startsWith("com.jarvis.agent:/oauth2redirect")) {
                       pendingOAuthUrl = url;
                       deliverPendingOAuth();
                   }

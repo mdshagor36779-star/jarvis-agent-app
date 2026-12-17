@@ -42,6 +42,14 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
+### 2026-12-17 — `2026-12-17-02` (APK OAuth return screen + custom deep-link scheme)
+- User requested APK OAuth return/deep-link URL change to `com.jarvis.assistant.android` style and a plain post-sign-in screen (no loading/effect): black/white screen showing `Sign in successful`, `Your JARVIS Drive storage connecting`, `Go back to app`.
+- `js/drive.js`: APK deep-link scheme changed to `com.jarvis.assistant.android://oauth2redirect`; web relay bounce screen now renders a static black success screen with the requested text and a manual return link (then auto-returns to app).
+- `android-native/JarvisNative.java`: loopback callback HTML updated to same static success screen and new deep-link scheme.
+- `.github/workflows/build-apk.yml`: Android intent filter scheme updated to `com.jarvis.assistant.android`; MainActivity accepts both new and legacy `com.jarvis.agent` deep links.
+- Important: built-in Google OAuth client is a Web client, so the Google Console Authorized redirect URI must remain the HTTPS page `https://mdshagor36779-star.github.io/jarvis-agent-app/` (not the custom scheme). The HTTPS page receives OAuth and then returns to the app.
+- Build stamp bumped to `2026-12-17-02`.
+
 ### 2026-12-17 — `2026-12-17-01` (Drive OAuth sign-complete fix for Web-client APK + persistent Firebase login restore)
 - **User-reported issues**: after Google sign-in the app still showed `sign not complete` / sign-in failed, and after clearing the app from recents / reopening the APK the account login did not persist (user had to sign in again).
 - **Root cause (Drive)**: the built-in OAuth client ID is a **Web** client (`...apps.googleusercontent.com`) with no client secret. The APK was starting the native loopback server but `connect()` still built the auth URL with the default web-relay `redirect_uri` and PKCE/code assumptions for the Web client path; `__jarvisOAuthCallback()` also hard-coded code exchange to `WEB_RELAY_URI`. Token exchange against `oauth2.googleapis.com/token` fails for this Web client with `client_secret is missing`, so the sign-in could not complete.

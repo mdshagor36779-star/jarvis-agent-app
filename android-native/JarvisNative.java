@@ -325,20 +325,19 @@ public class JarvisNative {
                     }
                     int qIdx = pathAndQuery.indexOf('?');
                     String query = qIdx >= 0 ? pathAndQuery.substring(qIdx) : "";
-                    String appLink = "com.jarvis.agent://oauth2redirect" + query;
+                    String appLink = "com.jarvis.assistant.android://oauth2redirect" + query;
                     String safeHref = appLink.replace("\"", "&quot;");
                     String html = "<!DOCTYPE html><html><head><meta charset=\"utf-8\">"
                         + "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
-                        + "<title>JARVIS Drive Connected</title>"
+                        + "<title>Sign in successful</title>"
                         + "<meta http-equiv=\"refresh\" content=\"0;url=" + safeHref + "\">"
-                        + "</head><body style=\"margin:0;min-height:100vh;background:#02060d;color:#d6f6ff;"
+                        + "</head><body style=\"margin:0;min-height:100vh;background:#000;color:#fff;"
                         + "display:flex;flex-direction:column;align-items:center;justify-content:center;"
-                        + "font-family:sans-serif;text-align:center;padding:24px;gap:14px\">"
-                        + "<h2 style=\"margin:0;color:#19c8ff\">Google Drive Verified</h2>"
-                        + "<p style=\"margin:0;color:#8fe6ff\">Returning to JARVIS AI…</p>"
-                        + "<a href=\"" + safeHref + "\" style=\"padding:14px 24px;border-radius:12px;"
-                        + "background:#19c8ff;color:#02060d;font-weight:700;text-decoration:none\">"
-                        + "RETURN TO JARVIS AI</a></body></html>";
+                        + "font-family:Arial,sans-serif;text-align:center;padding:24px;gap:10px\">"
+                        + "<div style=\"font-size:28px;font-weight:700;line-height:1.2;\">Sign in successful</div>"
+                        + "<div style=\"font-size:16px;line-height:1.5;max-width:340px;\">Your JARVIS Drive storage connecting<br>Go back to app</div>"
+                        + "<a href=\"" + safeHref + "\" style=\"margin-top:18px;color:#fff;text-decoration:underline;font-size:16px\">Go back to app</a>"
+                        + "</body></html>";
                     byte[] body = html.getBytes(StandardCharsets.UTF_8);
                     String hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
                         + "Content-Length: " + body.length + "\r\nConnection: close\r\n\r\n";

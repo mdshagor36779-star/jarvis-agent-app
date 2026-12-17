@@ -25,7 +25,7 @@ const AUTH = 'https://accounts.google.com/o/oauth2/v2/auth';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 
 const WEB_RELAY_URI = 'https://mdshagor36779-star.github.io/jarvis-agent-app/';
-const APK_SCHEME_URI = 'com.jarvis.agent://oauth2redirect';
+const APK_SCHEME_URI = 'com.jarvis.assistant.android://oauth2redirect';
 
 const JARVIS_FOLDERS = [
   'Projects',
@@ -136,12 +136,18 @@ function bounceToApkIfNeeded(hash, search) {
       try { window.location.href = target; } catch {}
       try { window.location.replace(target); } catch {}
     };
-    // Try auto-redirect, and also show a manual return button (Chrome may block auto custom-scheme).
-    setTimeout(go, 80);
+    // Auto-return to the app; also show a plain static success screen.
+    setTimeout(go, 120);
     const render = () => {
+      try { document.documentElement.style.background = '#000'; document.body.style.background = '#000'; document.body.style.margin = '0'; } catch {}
+      document.body.innerHTML = '';
       const box = document.createElement('div');
-      box.style.cssText = 'position:fixed;inset:0;z-index:99999;background:#02060d;color:#d6f6ff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:sans-serif;gap:14px;';
-      box.innerHTML = `<h2 style="margin:0;color:#19c8ff">Google Drive Linked</h2><p style="margin:0;color:#8fe6ff;max-width:320px">Tap below to return to the JARVIS AI app.</p><a id="jarvisBackToApp" href="${target.replace(/"/g, '&quot;')}" style="padding:14px 22px;border-radius:12px;background:#19c8ff;color:#02060d;font-weight:700;text-decoration:none">RETURN TO JARVIS APP</a>`;
+      box.style.cssText = 'position:fixed;inset:0;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:Arial,sans-serif;gap:10px;';
+      box.innerHTML = `
+        <div style="font-size:28px;font-weight:700;line-height:1.2;">Sign in successful</div>
+        <div style="font-size:16px;line-height:1.5;max-width:340px;">Your JARVIS Drive storage connecting<br>Go back to app</div>
+        <a id="jarvisBackToApp" href="${target.replace(/"/g, '&quot;')}" style="margin-top:18px;color:#fff;text-decoration:underline;font-size:16px;">Go back to app</a>
+      `;
       document.body.appendChild(box);
       box.querySelector('#jarvisBackToApp')?.addEventListener('click', () => { setTimeout(go, 50); });
     };
