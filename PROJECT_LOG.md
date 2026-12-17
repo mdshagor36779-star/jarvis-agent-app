@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-16-05` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-16-06` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,17 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-16 — `2026-12-16-06` (In-storage sign/prepare panel with CLOSE, Home-on-reopen, passcode lock restored)
+- **User requirement**: Google sign-in / folder-create UI must be a floating panel **inside the JARVIS STORAGE box only** (not a global blocker), must have CLOSE, must close on Back/cancel/exit, must show a sign-failed message if the user returns without signing in, and must open the folder-create panel immediately on a successful return. A fresh app open must land on Home, not the previous folder/chat pane. Restore the removed password (passcode lock) screen: open = loading → login → password; if already logged in = loading → password (no login).
+- **Fixes implemented**:
+  - `index.html`: removed the global `#jarvisLoading` full-screen overlay entirely — nothing can block the whole app while connecting storage anymore.
+  - `js/app.js`: new `fm.drivePanel` state (`signing` / `preparing` / `failed` / `busy`) rendered by `fmPanelHtml()` **inside `.fm-storage-head` of JARVIS STORAGE only**, always with a `CLOSE` button (`data-fm="drive-panel-close"`). Helpers `fmSetPanel()`, `fmClearPanel()`, `cancelDrivePanel()`; 30 s watchdog + focus/visibility stale check turn an abandoned sign-in into a visible `SIGN IN FAILED` message.
+  - `js/app.js`: Back (`closeTopUi`) and closing the tool sheet now dismiss the panel first; root picker / switching storage roots also clears it. Sign-in click, `drive-organize`, `drive-sync` and new-folder progress all use the same in-storage panel.
+  - `js/app.js`: OAuth success reopens JARVIS STORAGE and switches straight to the folder-create panel. `jarvis_open_storage_after_auth` now stores a timestamp; stale flags (older than 5 min) are ignored so a cold start returns Home. Returning without sign-in shows the failed panel/message.
+  - `js/app.js` boot: `__jarvisSkipIntro = true` for all paths (the boot overlay is the loading UI), removed the two `__jarvisSkipLock = true` assignments. `js/hud.js` `initBootAndLock()` always shows `#lockHost` when `lockEnabled` (default true), marks `main.app` inert until unlock, and the keypad keyboard handler no longer waits for a removed intro host. Result: loading → login → password when signed out; loading → password when signed in.
+  - `css/hud.css`: added `.fm-prepare-copy`, `.fm-prepare-close`, `.fm-prepare-bad`, `.fm-prepare-panel.failed` styles.
+  - Syntax verified with `node --check js/*.js sw.js`.
 
 ### 2026-12-16 — `2026-12-16-05` (Real two-way JARVIS STORAGE <-> Drive sync with per-project folders)
 - **User requirement**: after Drive sign-in the loading panel must be replaced by the folder-create panel; files saved in the app must exist in Drive, and files saved directly in Drive must appear in the app. `/projects/<name>/...` must become `Drive/Projects/<name>/...` so one project's files never mix with another's; app data lives in `App Data`.

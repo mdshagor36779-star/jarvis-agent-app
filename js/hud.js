@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-16-05';
+import { Store } from './store.js?v=2026-12-16-06';
 
 export const HUD = {
   initLayoutScaling() {
@@ -165,7 +165,6 @@ export const HUD = {
     const lockHost = document.getElementById('lockHost');
     const mainApp = document.querySelector('main.app');
     const skipIntro = !!window.__jarvisSkipIntro;
-    const skipLock = !!window.__jarvisSkipLock;
 
     const unlock = () => {
       document.documentElement.classList.remove('lock', 'intro');
@@ -174,11 +173,13 @@ export const HUD = {
     };
 
     const startLock = () => {
-      if (!s.lockEnabled || !lockHost || skipLock) {
+      if (!s.lockEnabled || !lockHost) {
         if (lockHost) lockHost.remove();
         unlock();
         return;
       }
+      // Block the app underneath until the passcode is accepted.
+      if (mainApp) mainApp.setAttribute('inert', '');
       lockHost.hidden = false;
       this._wireLockScreen(lockHost, () => {
         lockHost.remove();
@@ -344,7 +345,7 @@ export const HUD = {
     });
 
     const keyHandler = (e) => {
-      if (done || !document.getElementById('lockHost') || document.getElementById('introHost')) return;
+      if (done || !document.getElementById('lockHost')) return;
       if (/^[0-9]$/.test(e.key)) press(e.key);
       else if (e.key === 'Backspace') press('del');
       else if (e.key === 'Enter') press('ok');

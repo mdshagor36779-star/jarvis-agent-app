@@ -1259,6 +1259,26 @@ main.app {
   border:2px solid rgba(25,200,255,.2);border-top-color:#19c8ff;
   animation:jarvisSpin .9s linear infinite;
 }
+.fm-prepare-copy{flex:1;min-width:0;}
+.fm-prepare-close{
+  flex:none;min-height:30px;padding:5px 10px;
+  border:1px solid rgba(25,200,255,.4);border-radius:8px;
+  background:rgba(25,200,255,.1);color:#c9f4ff;
+  font:600 10px Orbitron,sans-serif;letter-spacing:.1em;cursor:pointer;
+}
+.fm-prepare-close:active{background:rgba(25,200,255,.25);}
+.fm-prepare-bad{
+  width:22px;height:22px;flex:none;border-radius:50%;
+  display:flex;align-items:center;justify-content:center;
+  border:1px solid rgba(255,120,120,.6);color:#ffb4b4;
+  background:rgba(255,80,80,.12);font:700 13px Orbitron,sans-serif;
+}
+.fm-prepare-panel.failed{
+  border-color:rgba(255,120,120,.35);
+  background:rgba(255,80,80,.09);
+}
+.fm-prepare-panel.failed b{color:#ffd2d2;}
+.fm-prepare-panel.failed small{color:#e5a7a7;}
 .fm-storage-head .fm-chips{margin-top:9px;margin-bottom:0;flex:none;overflow-x:auto;scrollbar-width:none;}
 .fm-storage-head .fm-chips::-webkit-scrollbar{display:none;}
 .fm-storage-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;}

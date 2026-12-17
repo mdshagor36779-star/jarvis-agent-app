@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-16-05';
-import { AudioEngine } from './audio.js?v=2026-12-16-05';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-05';
-import { LiveTts } from './live-tts.js?v=2026-12-16-05';
+} from './store.js?v=2026-12-16-06';
+import { AudioEngine } from './audio.js?v=2026-12-16-06';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-06';
+import { LiveTts } from './live-tts.js?v=2026-12-16-06';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-16-05';
-import { HUD } from './hud.js?v=2026-12-16-05';
-import { Auth } from './auth.js?v=2026-12-16-05';
-import { VoiceID } from './voice-id.js?v=2026-12-16-05';
-import { Vault, formatBytes } from './vault.js?v=2026-12-16-05';
-import { Drive } from './drive.js?v=2026-12-16-05';
-import { ToolServer } from './tool-server.js?v=2026-12-16-05';
+} from './gemini-engine.js?v=2026-12-16-06';
+import { HUD } from './hud.js?v=2026-12-16-06';
+import { Auth } from './auth.js?v=2026-12-16-06';
+import { VoiceID } from './voice-id.js?v=2026-12-16-06';
+import { Vault, formatBytes } from './vault.js?v=2026-12-16-06';
+import { Drive } from './drive.js?v=2026-12-16-06';
+import { ToolServer } from './tool-server.js?v=2026-12-16-06';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2543,6 +2543,9 @@ function init() {
   const toolSheet = $('toolSheet');
   const closeTool = () => {
     if (!toolSheet) return;
+    // The sign/prepare panel belongs to JARVIS STORAGE only — never leave it
+    // hanging around (or blocking anything) when the tool sheet is closed.
+    try { cancelDrivePanel(false); } catch {}
     toolSheet.hidden = true;
     if ($('toolBody')) $('toolBody').innerHTML = '';
   };
@@ -2667,6 +2670,12 @@ function init() {
     driveQuota: null,
     driveUser: null,
     driveLoading: false,
+    drivePreparing: false,
+    drivePrepareText: '',
+    // In-storage floating panel state: '' | 'signing' | 'preparing' | 'failed' | 'busy'
+    drivePanel: '',
+    drivePanelTitle: '',
+    drivePanelText: '',
   };
 
   const nativeStorage = () => (window.JarvisNative && typeof window.JarvisNative.listDir === 'function')
@@ -2712,6 +2721,31 @@ function init() {
   };
 
   const fmEmpty = (msg) => `<div class="fm-empty">${msg}</div>`;
+
+  // Floating sign-in / folder-create panel. It lives ONLY inside the JARVIS
+  // STORAGE head box (never a global overlay) and always has a CLOSE button.
+  const fmPanelHtml = () => {
+    if (!fm.drivePanel) return '';
+    const kind = fm.drivePanel;
+    const failed = kind === 'failed';
+    const title = fm.drivePanelTitle || (
+      kind === 'preparing' ? 'CREATING STORAGE FOLDERS'
+        : kind === 'busy' ? 'WORKING…'
+          : failed ? 'SIGN IN FAILED' : 'SIGNING IN WITH GOOGLE'
+    );
+    const text = fm.drivePanelText || (failed ? 'Google sign-in was not completed.' : 'Connecting to Google Drive…');
+    return `
+      <div class="fm-prepare-panel${failed ? ' failed' : ''}" role="status" aria-live="polite">
+        ${failed
+          ? '<span class="fm-prepare-bad" aria-hidden="true">!</span>'
+          : '<span class="fm-prepare-spin" aria-hidden="true"></span>'}
+        <div class="fm-prepare-copy">
+          <b>${escapeHtml(title)}</b>
+          <small>${escapeHtml(text)}</small>
+        </div>
+        <button type="button" class="fm-prepare-close" data-fm="drive-panel-close" aria-label="Close panel">CLOSE</button>
+      </div>`;
+  };
 
   const mimeForName = (name) => {
     const ext = (String(name || '').split('.').pop() || '').toLowerCase();
@@ -2817,14 +2851,7 @@ function init() {
             <button type="button" class="tool-btn" data-fm="drive-disconnect">LOG OUT</button>
           </div>
           <input id="fmUpload" class="fm-folder-pick" type="file" multiple>
-          ${fm.drivePreparing ? `
-            <div class="fm-prepare-panel">
-              <span class="fm-prepare-spin" aria-hidden="true"></span>
-              <div>
-                <b>CREATING STORAGE FOLDERS</b>
-                <small>${escapeHtml(fm.drivePrepareText || 'Connecting to Google Drive…')}</small>
-              </div>
-            </div>` : ''}
+          ${fmPanelHtml()}
         </div>
         <div class="fm-storage-scroll">
           <div class="fm-list" id="fmDriveList">${rows}</div>
@@ -3124,129 +3151,162 @@ function init() {
         return;
       }
       try {
-        localStorage.setItem('jarvis_open_storage_after_auth','1');
+        localStorage.setItem('jarvis_open_storage_after_auth', String(Date.now()));
         $('driveConnect').hidden = true;
-        showStorageLoader('Signing in with Google...', 'Opening secure Google sign-in. Return here after login to connect storage.');
+        openStorage('jarvis', true);
+        fmSetPanel('signing', 'SIGNING IN WITH GOOGLE', 'Opening secure Google sign-in. Return here after login to connect storage.');
         await Drive.connect();
       }
-      catch (err) { hideStorageLoader(); toast(err.message || 'Could not open Google sign-in.'); }
+      catch (err) {
+        fmSetPanel('failed', 'SIGN IN FAILED', err?.message || 'Could not open Google sign-in.');
+      }
       return;
     }
   });
 
-  let _loaderShownAt = 0;
-  let _loaderWatchdog = 0;
-  const showStorageLoader = (title, sub) => {
-    const el = $('jarvisLoading');
-    if (!el) return;
-    _loaderShownAt = Date.now();
-    if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = title || 'Connecting to storage...';
-    if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = sub || 'Please wait...';
-    el.hidden = false;
-    // Hard watchdog: if the OAuth return never reaches us, never leave the
-    // user staring at a sign-in loader forever.
-    clearTimeout(_loaderWatchdog);
-    _loaderWatchdog = setTimeout(() => {
-      const cur = $('jarvisLoading');
-      if (cur && !cur.hidden && !Drive.connected() && !fm.drivePreparing) {
-        hideStorageLoader();
-        toast('Google sign-in was not completed. Try connecting again.');
-      }
-    }, 30000);
-  };
-  const hideStorageLoader = () => {
-    clearTimeout(_loaderWatchdog);
-    _loaderShownAt = 0;
-    const el = $('jarvisLoading');
-    if (el) el.hidden = true;
-  };
+  let _panelShownAt = 0;
+  let _panelWatchdog = 0;
 
-  const checkStaleLoader = () => {
-    const el = $('jarvisLoading');
-    if (el && !el.hidden && _loaderShownAt && Date.now() - _loaderShownAt > 1200) {
-      setTimeout(() => {
-        if (!Drive.connected() && !fm.drivePreparing) hideStorageLoader();
-      }, 900);
+  // All sign-in / folder-create UI is a floating panel inside the JARVIS
+  // STORAGE head box. It is never a global overlay that blocks the whole app.
+  function fmSetPanel(kind, title, text) {
+    clearTimeout(_panelWatchdog);
+    fm.drivePanel = kind || '';
+    fm.drivePanelTitle = title || '';
+    fm.drivePanelText = text || '';
+    if (kind === 'preparing') fm.drivePreparing = true;
+    else if (kind === 'signing' || !kind) fm.drivePreparing = false;
+    if (kind === 'signing') {
+      _panelShownAt = Date.now();
+      // Hard watchdog: never leave a sign-in panel waiting forever.
+      _panelWatchdog = setTimeout(() => {
+        if (fm.drivePanel === 'signing' && !Drive.connected()) {
+          fmSetPanel('failed', 'SIGN IN FAILED', 'Google sign-in was not completed. Try connecting again.');
+          toast('Google sign-in was not completed.');
+        }
+      }, 30000);
+    } else {
+      _panelShownAt = 0;
     }
+    if (fm.root === 'jarvis' && toolSheet && !toolSheet.hidden) renderStorage();
+  }
+
+  function fmClearPanel() {
+    clearTimeout(_panelWatchdog);
+    _panelShownAt = 0;
+    fm.drivePanel = '';
+    fm.drivePanelTitle = '';
+    fm.drivePanelText = '';
+    fm.drivePreparing = false;
+    if (fm.root === 'jarvis' && toolSheet && !toolSheet.hidden) renderStorage();
+  }
+
+  function cancelDrivePanel(showMsg) {
+    if (!fm.drivePanel) return;
+    const was = fm.drivePanel;
+    try { localStorage.removeItem('jarvis_open_storage_after_auth'); } catch {}
+    fmClearPanel();
+    if (showMsg && was === 'signing') toast('Google sign-in was not completed.');
+  }
+
+  // Backwards-compatible wrappers — they no longer touch a global overlay.
+  const showStorageLoader = (title, sub) => fmSetPanel('signing', title, sub);
+  const hideStorageLoader = () => fmClearPanel();
+
+  const checkStalePanel = () => {
+    if (fm.drivePanel !== 'signing' || !_panelShownAt) return;
+    if (Drive.connected() || fm.drivePreparing) return;
+    if (Date.now() - _panelShownAt < 1200) return;
+    setTimeout(() => {
+      if (fm.drivePanel === 'signing' && !Drive.connected() && !fm.drivePreparing) {
+        fmSetPanel('failed', 'SIGN IN FAILED', 'Google sign-in was cancelled or not completed. Sign in again to connect storage.');
+        toast('Google sign-in was not completed.');
+      }
+    }, 1800);
   };
-  window.addEventListener('focus', checkStaleLoader);
+  window.addEventListener('focus', checkStalePanel);
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkStaleLoader();
+    if (document.visibilityState === 'visible') checkStalePanel();
   });
 
   async function prepareDriveStorage(message) {
-    // Replace sign-in loader with folder-creation panel strictly inside JARVIS STORAGE.
-    hideStorageLoader();
-    fm.drivePreparing = true;
-    fm.drivePrepareText = message || 'Creating JARVIS folders in Google Drive…';
-    if (fm.root === 'jarvis') renderStorage();
+    // Folder creation runs strictly inside JARVIS STORAGE as a floating panel.
+    fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', message || 'Creating JARVIS folders in Google Drive…');
     try {
       const st = await Drive.ensureStructure({
         force: true,
         onProgress: ({ done, total, name }) => {
-          fm.drivePrepareText = `Creating Drive folders (${done}/${total}): ${name}`;
-          if (fm.root === 'jarvis') renderStorage();
+          fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', `Creating Drive folders (${done}/${total}): ${name}`);
         }
       });
       fm.driveRootId = st.root;
       fm.driveFolders = st.folders;
-      fm.drivePrepareText = 'Syncing App Data & Projects to Google Drive…';
-      if (fm.root === 'jarvis') renderStorage();
+      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Syncing App Data & Projects to Google Drive…');
       await window.__jarvisMirrorDrive?.();
-      fm.drivePrepareText = 'Pulling files stored in Drive into JARVIS STORAGE…';
-      if (fm.root === 'jarvis') renderStorage();
+      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Pulling files stored in Drive into JARVIS STORAGE…');
       await window.__jarvisSyncFromDrive?.();
-      fm.drivePrepareText = 'JARVIS Drive folders are ready.';
+      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'JARVIS Drive folders are ready.');
     } finally {
       // Folder creation finishes in Drive even if the user left JARVIS STORAGE.
-      fm.drivePreparing = false;
-      if (fm.root === 'jarvis') renderStorage();
+      fmClearPanel();
     }
   }
 
   // Listen for APK deep-link OAuth completion (MainActivity.onNewIntent)
   Drive.onOAuthEvent(async (res) => {
     if (res.reconnecting) {
-      showStorageLoader('Reconnecting to storage...', 'Renewing Google Drive session...');
+      fmSetPanel('signing', 'RECONNECTING TO STORAGE', 'Renewing Google Drive session…');
       return;
     }
     if (!res.ok) {
-      hideStorageLoader();
-      toast(res.silent ? 'Session renew failed. Opening Google sign-in…' : ('Google Drive login error: ' + (res.error || 'cancelled')));
+      const msg = res.silent ? 'Session renew failed. Opening Google sign-in…'
+        : ('Google Drive login error: ' + (res.error || 'cancelled'));
+      fmSetPanel('failed', 'SIGN IN FAILED', msg);
+      toast(msg);
       return;
     }
-    hideStorageLoader();
     toast('Google Drive connected.');
-    fm.drivePreparing = true;
     fm.drivePath = [];
     fm.driveFolderId = null;
     fm.driveFiles = [];
+    fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
     openStorage('jarvis', true);
     try {
       await prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…');
       await loadDriveFolder(null, true);
     } catch (e) {
-      toast(e?.message || 'Could not prepare Drive storage.');
+      fmSetPanel('failed', 'STORAGE SETUP FAILED', e?.message || 'Could not prepare Drive storage.');
     }
   });
 
-  // After returning from Google OAuth redirect (Web)
-  if (Drive.consumedReturn() || localStorage.getItem('jarvis_open_storage_after_auth') === '1') {
-    localStorage.removeItem('jarvis_open_storage_after_auth');
+  // After returning from Google OAuth redirect (Web). A stale flag from a
+  // previous session is ignored so a fresh app open always lands on Home.
+  const oauthReturn = Drive.consumedReturn();
+  const authFlagRaw = localStorage.getItem('jarvis_open_storage_after_auth');
+  localStorage.removeItem('jarvis_open_storage_after_auth');
+  const authFlagAt = authFlagRaw === '1' ? Date.now() : Number(authFlagRaw || 0);
+  const authFlagFresh = !!authFlagAt && (Date.now() - authFlagAt < 5 * 60 * 1000);
+  if (oauthReturn || authFlagFresh) {
     if (Drive.connected()) {
-      hideStorageLoader();
       toast('Google Drive connected.');
-      fm.drivePreparing = true;
       fm.drivePath = [];
       fm.driveFolderId = null;
       fm.driveFiles = [];
+      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
       openStorage('jarvis', true);
       prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…').then(() => {
         return loadDriveFolder(null, true);
       }).catch(() => {});
-    } else if (Drive.configured()) {
-      openStorage('jarvis');
+    } else if (oauthReturn && Drive.configured()) {
+      // Came back from Google without signing in (Back / cancel).
+      openStorage('jarvis', true);
+      fmSetPanel('failed', 'SIGN IN FAILED', 'Google sign-in was cancelled or not completed. Sign in again to connect storage.');
+      toast('Google sign-in was not completed.');
+    } else if (authFlagFresh) {
+      // Abandoned sign-in with no return params: report it, but stay on Home.
+      toast('Google sign-in was not completed.');
     }
+    // No real return and no fresh flag: stay on Home (cold start).
   }
 
   // Used after a cloud restore to show the restored project files at once.
@@ -3319,11 +3379,11 @@ function init() {
 
   $('toolBody')?.addEventListener('click', async (e) => {
     const t = e.target;
-    if (t.closest('[data-fm-pick-root]')) { openStorage(); return; }
+    if (t.closest('[data-fm-pick-root]')) { cancelDrivePanel(false); openStorage(); return; }
     const pick = t.closest('[data-fm-pick]');
-    if (pick) { openStorage(pick.dataset.fmPick); return; }
+    if (pick) { cancelDrivePanel(false); openStorage(pick.dataset.fmPick); return; }
     const rootBtn = t.closest('[data-fm-root]');
-    if (rootBtn) { fm.root = rootBtn.dataset.fmRoot; fm.preview = null; renderStorage(); return; }
+    if (rootBtn) { cancelDrivePanel(false); fm.root = rootBtn.dataset.fmRoot; fm.preview = null; renderStorage(); return; }
 
     const crumb = t.closest('[data-fm-crumb]');
     if (crumb) { fm.path = crumb.dataset.fmCrumb; fm.preview = null; renderStorage(); return; }
@@ -3471,17 +3531,14 @@ function init() {
       const name = String(window.prompt('New folder name:') || '').trim();
       if (!name) return;
       if (fm.root === 'jarvis' && Drive.connected()) {
-        fm.drivePreparing = true;
-        fm.drivePrepareText = `Creating folder "${name}" in Google Drive…`;
-        renderStorage();
+        fmSetPanel('busy', 'CREATING FOLDER', `Creating folder "${name}" in Google Drive…`);
         try {
           await Drive.createFolder(name, fm.driveFolderId || fm.driveRootId);
-          fm.drivePreparing = false;
+          fmClearPanel();
           await loadDriveFolder(fm.driveFolderId || null, true);
           toast(`Folder "${name}" created in Google Drive.`);
         } catch (err) {
-          fm.drivePreparing = false;
-          renderStorage();
+          fmClearPanel();
           toast(err.message || 'Could not create folder.');
         }
         return;
@@ -3591,16 +3648,18 @@ function init() {
       finally { fm.driveLoading = false; renderStorage(); }
       return;
     }
+    if (act === 'drive-panel-close') {
+      cancelDrivePanel(true);
+      return;
+    }
     if (act === 'drive-organize') {
-      const show = (t, m)=>{ const el=$('jarvisLoading'); if(!el) return; if($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent=t; if($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent=m; el.hidden=false; };
-      const hide = ()=>{ const el=$('jarvisLoading'); if(el) el.hidden=true; };
       try {
-        show('Connecting to storage...', 'Organizing JARVIS storage folders and files. Please wait.');
+        fmSetPanel('busy', 'ORGANIZING STORAGE', 'Organizing JARVIS storage folders and files. Please wait.');
         const res = await Drive.organizeExisting();
         toast(res.moved > 0 ? `Organized ${res.moved} file(s) into JARVIS folders.` : 'Drive folders are organized!');
         await loadDriveFolder(fm.driveFolderId || null);
       } catch (err) { toast(err.message || 'Organize failed.'); }
-      finally { hide(); }
+      finally { fmClearPanel(); }
       return;
     }
     // ---- Google Drive ----
@@ -3617,15 +3676,12 @@ function init() {
         return;
       }
       try {
-        localStorage.setItem('jarvis_open_storage_after_auth','1');
-        const el = $('jarvisLoading');
-        if (el) {
-          if ($('jarvisLoadingTitle')) $('jarvisLoadingTitle').textContent = 'Signing in with Google...';
-          if ($('jarvisLoadingSub')) $('jarvisLoadingSub').textContent = 'Opening secure Google sign-in. Return here after login to connect storage.';
-          el.hidden = false;
-        }
+        localStorage.setItem('jarvis_open_storage_after_auth', String(Date.now()));
+        fmSetPanel('signing', 'SIGNING IN WITH GOOGLE', 'Opening secure Google sign-in. Return here after login to connect storage.');
         await Drive.connect();
-      } catch (err) { toast(err.message || 'Could not open Google sign-in.'); }
+      } catch (err) {
+        fmSetPanel('failed', 'SIGN IN FAILED', err?.message || 'Could not open Google sign-in.');
+      }
       return;
     }
     if (act === 'drive-disconnect') {
@@ -3650,16 +3706,13 @@ function init() {
     }
     if (act === 'drive-sync') {
       try {
-        fm.drivePreparing = true;
-        fm.drivePrepareText = 'Syncing App Data & Projects to Google Drive…';
-        if (fm.root === 'jarvis') renderStorage();
+        fmSetPanel('busy', 'SYNCING STORAGE', 'Syncing App Data & Projects to Google Drive…');
         await window.__jarvisMirrorDrive?.();
-        fm.drivePreparing = false;
+        fmClearPanel();
         toast('App Data & Projects synced to JARVIS STORAGE.');
         if (Drive.connected()) await loadDriveFolder(fm.driveFolderId || null, true);
       } catch (err) {
-        fm.drivePreparing = false;
-        renderStorage();
+        fmClearPanel();
         toast(err.message || 'Sync failed.');
       }
       return;
@@ -3810,6 +3863,12 @@ function init() {
   // ===== Back / gesture navigation (Android back button + browser) =====
   let lastBackAt = 0;
   const closeTopUi = () => {
+    // Back while the sign/prepare panel is up: dismiss it first and tell the
+    // user the sign-in did not complete, without blocking the rest of the app.
+    if (fm.drivePanel && toolSheet && !toolSheet.hidden) {
+      cancelDrivePanel(true);
+      return true;
+    }
     const dc = $('driveConnect');
     if (dc && !dc.hidden) { dc.hidden = true; return true; }
     const openPaneEl = Array.from(document.querySelectorAll('.screen-pane.open')).pop();
@@ -3968,7 +4027,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-16-05';
+    const SW_BUILD = '2026-12-16-06';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4322,8 +4381,8 @@ function refreshFromStore() {
 }
 
 async function enterAppFromCloud() {
+  // Loading UI is finished; the passcode lock must still appear after login.
   window.__jarvisSkipIntro = true;
-  window.__jarvisSkipLock = true;
   const cu = Auth.currentUser();
   if (cu?.uid) resetWorkspaceForSwitch(cu.uid);
   // Restore cloud data BEFORE revealing the Home HUD so restored API key, chats,
@@ -4395,7 +4454,10 @@ function handleAuthUser(user) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 async function boot() {
+  // The boot overlay IS the loading UI. Skip the secondary intro everywhere,
+  // but always keep the passcode lock enabled (it is the password screen).
   window.__jarvisBootManagedIntro = true;
+  window.__jarvisSkipIntro = true;
   try { HUD.initLayoutScaling(); } catch {}
   try { HUD.initRain($('rainCanvas')); } catch {}
   initAuthUI();
@@ -4410,8 +4472,6 @@ async function boot() {
     return;
   }
 
-  window.__jarvisSkipIntro = true;
-  window.__jarvisSkipLock = true;
   hideAuth();
 
   const t0 = performance.now();
