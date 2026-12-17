@@ -23,12 +23,12 @@
     #boot .boot-lines div{display:flex;justify-content:space-between;opacity:0}
     #boot .pg{width:100%;height:3px;background:#0b3a52;border-radius:2px;overflow:hidden}
   </style>
-  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-17-02">
+  <link rel="manifest" href="./manifest.webmanifest?v=2026-12-17-03">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap" media="print" onload="this.media='all'">
   <noscript><link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Orbitron:wght@400;500&family=Share+Tech+Mono&display=swap"></noscript>
-  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-17-02">
-  <link rel="stylesheet" href="./css/hud.css?v=2026-12-17-02">
-  <link rel="stylesheet" href="./css/agent.css?v=2026-12-17-02">
+  <link rel="stylesheet" href="./css/tokens.css?v=2026-12-17-03">
+  <link rel="stylesheet" href="./css/hud.css?v=2026-12-17-03">
+  <link rel="stylesheet" href="./css/agent.css?v=2026-12-17-03">
 </head>
 <body style="background:#02060d;color:#d6f6ff;">
   <canvas id="rainCanvas" class="rain-bg" aria-hidden="true"></canvas>
@@ -511,10 +511,25 @@
   </div>
 
   <script>
+    /* APK OAuth return page: show static success screen immediately (no loading). */
+    (function () {
+      try {
+        var h = String(location.hash || '');
+        var s = String(location.search || '');
+        if ((h.indexOf('state=apk_') !== -1 || s.indexOf('state=apk_') !== -1) && location.protocol !== 'capacitor:' && location.hostname !== 'localhost') {
+          document.documentElement.classList.add('oauth-return');
+          var st = document.createElement('style');
+          st.textContent = 'html.oauth-return,html.oauth-return body{background:#000!important;margin:0!important;overflow:hidden!important;}html.oauth-return #introHost,html.oauth-return #authHost,html.oauth-return main.app,html.oauth-return #hudOverlay{display:none!important;}';
+          document.head.appendChild(st);
+        }
+      } catch (e) {}
+    })();
+  </script>
+  <script>
     /* Build stamp: clears files/caches left by older versions so the newest
        HTML/JS is always the one shown (prevents the "stuck on loading" screen). */
     (function () {
-      var BUILD = '2026-12-17-02';
+      var BUILD = '2026-12-17-03';
       try {
         var seen = localStorage.getItem('jarvis_build');
         if (seen !== BUILD) {
@@ -537,6 +552,6 @@
     })();
   </script>
   <script>window.JARVIS_DRIVE_CLIENT_ID = "205917100406-dbefci4su2nmqll6dar8j3h1n8ep1hpd.apps.googleusercontent.com";</script>
-  <script type="module" src="./js/app.js?v=2026-12-17-02"></script>
+  <script type="module" src="./js/app.js?v=2026-12-17-03"></script>
 </body>
 </html>

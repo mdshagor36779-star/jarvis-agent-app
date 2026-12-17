@@ -42,6 +42,14 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
+### 2026-12-17 — `2026-12-17-03` (Remove OAuth return loading UI + reliable app return/deep-link handling)
+- User reported: after Google account confirm, success screen shows but `Go back to app` does not return to APK; manual back shows sign-in not complete; loading UI appears on URL page before success screen.
+- `index.html`: added early inline guard for APK OAuth return URLs (`state=apk_...`) to hide boot/auth/app immediately and force black background before modules load (removes loading UI on return URL page).
+- `js/drive.js`: bounce return screen now shows static success UI immediately, removes intro/auth nodes, and tries Android intent deep links first (`intent://oauth2redirect...;scheme=com.jarvis.assistant.android;package=com.jarvis.agent;end`) with legacy fallbacks; button triggers return.
+- `js/drive.js`: implicit token parse now emits `oauthListeners` success event (`ok:true`) so storage panel can proceed.
+- `js/app.js`: when returning from OAuth without immediate connected token, show temporary "COMPLETING SIGN IN / checking result" panel then fail only after timeout (avoids false instant fail during callback race).
+- Build stamp bumped to `2026-12-17-03`.
+
 ### 2026-12-17 — `2026-12-17-02` (APK OAuth return screen + custom deep-link scheme)
 - User requested APK OAuth return/deep-link URL change to `com.jarvis.assistant.android` style and a plain post-sign-in screen (no loading/effect): black/white screen showing `Sign in successful`, `Your JARVIS Drive storage connecting`, `Go back to app`.
 - `js/drive.js`: APK deep-link scheme changed to `com.jarvis.assistant.android://oauth2redirect`; web relay bounce screen now renders a static black success screen with the requested text and a manual return link (then auto-returns to app).

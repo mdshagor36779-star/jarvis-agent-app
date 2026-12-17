@@ -131,25 +131,43 @@ function bounceToApkIfNeeded(hash, search) {
   const params = new URLSearchParams((hash || '').replace(/^#/, '') || (search || '').replace(/^\?/, ''));
   const st = params.get('state') || '';
   if (!isApkRuntime() && st.startsWith('apk_')) {
-    const target = `${APK_SCHEME_URI}${search || ''}${hash || ''}`;
+    const tail = (search || '') + (hash || '');
+    const targetNew = `com.jarvis.assistant.android://oauth2redirect${tail}`;
+    const targetOld = `com.jarvis.agent://oauth2redirect${tail}`;
+    const intentNew = `intent://oauth2redirect${tail}#Intent;scheme=com.jarvis.assistant.android;package=com.jarvis.agent;S.browser_fallback_url=${encodeURIComponent(location.origin + location.pathname + tail)};end`;
+    const intentOld = `intent://oauth2redirect${tail}#Intent;scheme=com.jarvis.agent;package=com.jarvis.agent;S.browser_fallback_url=${encodeURIComponent(location.origin + location.pathname + tail)};end`;
     const go = () => {
-      try { window.location.href = target; } catch {}
-      try { window.location.replace(target); } catch {}
+      // Prefer Android intent URLs (works better from Chrome). Try new scheme, then legacy.
+      try { window.location.href = intentNew; } catch {}
+      setTimeout(() => { try { window.location.href = targetNew; } catch {} }, 300);
+      setTimeout(() => { try { window.location.href = intentOld; } catch {} }, 700);
+      setTimeout(() => { try { window.location.href = targetOld; } catch {} }, 1100);
     };
-    // Auto-return to the app; also show a plain static success screen.
-    setTimeout(go, 120);
     const render = () => {
-      try { document.documentElement.style.background = '#000'; document.body.style.background = '#000'; document.body.style.margin = '0'; } catch {}
+      try {
+        document.documentElement.classList.add('oauth-return');
+        document.documentElement.style.background = '#000';
+        document.body.style.background = '#000';
+        document.body.style.margin = '0';
+        const boot = document.getElementById('introHost'); if (boot) boot.remove();
+        const auth = document.getElementById('authHost'); if (auth) auth.remove();
+      } catch {}
       document.body.innerHTML = '';
       const box = document.createElement('div');
       box.style.cssText = 'position:fixed;inset:0;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:Arial,sans-serif;gap:10px;';
       box.innerHTML = `
         <div style="font-size:28px;font-weight:700;line-height:1.2;">Sign in successful</div>
         <div style="font-size:16px;line-height:1.5;max-width:340px;">Your JARVIS Drive storage connecting<br>Go back to app</div>
-        <a id="jarvisBackToApp" href="${target.replace(/"/g, '&quot;')}" style="margin-top:18px;color:#fff;text-decoration:underline;font-size:16px;">Go back to app</a>
+        <a id="jarvisBackToApp" href="${intentNew.replace(/"/g, '&quot;')}" style="margin-top:18px;padding:12px 18px;border:1px solid #fff;color:#fff;text-decoration:none;font-size:16px;border-radius:10px;">Go back to app</a>
+        <div style="margin-top:8px;font-size:12px;opacity:.75;max-width:320px;">If app does not open automatically, tap “Go back to app”.</div>
       `;
       document.body.appendChild(box);
-      box.querySelector('#jarvisBackToApp')?.addEventListener('click', () => { setTimeout(go, 50); });
+      box.querySelector('#jarvisBackToApp')?.addEventListener('click', (e) => {
+        e.preventDefault();
+        go();
+      });
+      // No loading UI; show success screen immediately, then try returning.
+      setTimeout(go, 250);
     };
     if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', render);
     else render();
@@ -191,6 +209,14 @@ function parseOAuthParams(hashStr, searchStr) {
 }
 
 const _oauthReturned = parseOAuthParams(location.hash, location.search);
+
+// If the OAuth token was returned in URL hash (implicit flow), report it as a
+// successful OAuth event so app UI can switch from sign-in panel to storage.
+if (_oauthReturned && location.hash.includes('access_token=')) {
+  setTimeout(() => {
+    try { oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} }); } catch {}
+  }, 0);
+}
 
 async function exchangeAuthCode(code, redirectOverride = '') {
   const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';

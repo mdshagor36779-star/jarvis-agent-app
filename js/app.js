@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-17-02';
-import { AudioEngine } from './audio.js?v=2026-12-17-02';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-02';
-import { LiveTts } from './live-tts.js?v=2026-12-17-02';
+} from './store.js?v=2026-12-17-03';
+import { AudioEngine } from './audio.js?v=2026-12-17-03';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-03';
+import { LiveTts } from './live-tts.js?v=2026-12-17-03';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-17-02';
-import { HUD } from './hud.js?v=2026-12-17-02';
-import { Auth } from './auth.js?v=2026-12-17-02';
-import { VoiceID } from './voice-id.js?v=2026-12-17-02';
-import { Vault, formatBytes } from './vault.js?v=2026-12-17-02';
-import { Drive } from './drive.js?v=2026-12-17-02';
-import { ToolServer } from './tool-server.js?v=2026-12-17-02';
+} from './gemini-engine.js?v=2026-12-17-03';
+import { HUD } from './hud.js?v=2026-12-17-03';
+import { Auth } from './auth.js?v=2026-12-17-03';
+import { VoiceID } from './voice-id.js?v=2026-12-17-03';
+import { Vault, formatBytes } from './vault.js?v=2026-12-17-03';
+import { Drive } from './drive.js?v=2026-12-17-03';
+import { ToolServer } from './tool-server.js?v=2026-12-17-03';
 
 const $ = (id) => document.getElementById(id);
 
@@ -3298,10 +3298,16 @@ function init() {
         return loadDriveFolder(null, true);
       }).catch(() => {});
     } else if (oauthReturn && Drive.configured()) {
-      // Came back from Google without signing in (Back / cancel).
+      // Came back from OAuth page but token/return handling may still be in flight.
       openStorage('jarvis', true);
-      fmSetPanel('failed', 'SIGN IN FAILED', 'Google sign-in was cancelled or not completed. Sign in again to connect storage.');
-      toast('Google sign-in was not completed.');
+      fmSetPanel('signing', 'COMPLETING SIGN IN', 'Checking Google Drive sign-in result…');
+      setTimeout(() => {
+        if (Drive.connected()) return;
+        if (fm.drivePanel === 'signing' && !fm.drivePreparing) {
+          fmSetPanel('failed', 'SIGN IN FAILED', 'Google sign-in was cancelled or not completed. Sign in again to connect storage.');
+          toast('Google sign-in was not completed.');
+        }
+      }, 5000);
     } else if (authFlagFresh) {
       // Abandoned sign-in with no return params: report it, but stay on Home.
       toast('Google sign-in was not completed.');
@@ -4027,7 +4033,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-17-02';
+    const SW_BUILD = '2026-12-17-03';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
