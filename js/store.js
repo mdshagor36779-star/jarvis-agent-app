@@ -71,6 +71,18 @@ export const AGENT_MODES = {
   }
 };
 
+function sanitizeUserTitle(value) {
+  const raw = String(value || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+  if (!raw) return '';
+  // Allow common honorifics/names (Sir, Boss, Shagor etc.) and normal letters/numbers/spaces.
+  // Remove obviously noisy/broken strings made mostly of symbols.
+  const cleaned = raw.replace(/[^\p{L}\p{N}\s._-]/gu, '').trim();
+  if (!cleaned) return '';
+  // If user typed only punctuation-like junk after cleanup, drop it.
+  if (!/[\p{L}\p{N}]/u.test(cleaned)) return '';
+  return cleaned;
+}
+
 export const DEFAULT_SETTINGS = {
   apiKey: '',
   coreModel: 'gemini-3.5-flash-lite',
@@ -83,6 +95,7 @@ export const DEFAULT_SETTINGS = {
   lang: 'bn',
   agentMode: 'assistant',
   autoSpeak: true,
+  userTitle: 'Sir',
   ttsQuotaUntil: 0,     // Gemini TTS paused until this timestamp (429 protection)
   ttsUsedDate: '',      // YYYY-MM-DD of the Gemini TTS request counter
   ttsUsedCount: 0,
@@ -275,10 +288,16 @@ export const Store = {
   },
 
   updateSettings(patch) {
-    Object.assign(state.settings, patch);
+    const next = Object.assign({}, patch || {});
+    if ('userTitle' in next) {
+      const t = String(next.userTitle || '').trim().replace(/\s+/g, ' ').slice(0, 24);
+      const cleaned = t.replace(/[^\p{L}\p{N}\s._-]/gu, '').trim();
+      next.userTitle = cleaned && /[\p{L}\p{N}]/u.test(cleaned) ? cleaned : '';
+    }
+    Object.assign(state.settings, next);
     // Keep the stored voice name in sync with the persona so chat TTS and the
     // realtime voice can never drift apart.
-    if (patch && ('voicePersona' in patch || 'ttsVoice' in patch)) {
+    if (next && ('voicePersona' in next || 'ttsVoice' in next)) {
       state.settings.ttsVoice = resolveVoiceName(state.settings);
     }
     saveSettings();

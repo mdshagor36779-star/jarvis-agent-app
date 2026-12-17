@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-17-05';
-import { AudioEngine } from './audio.js?v=2026-12-17-05';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-05';
-import { LiveTts } from './live-tts.js?v=2026-12-17-05';
+} from './store.js?v=2026-12-17-06';
+import { AudioEngine } from './audio.js?v=2026-12-17-06';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-06';
+import { LiveTts } from './live-tts.js?v=2026-12-17-06';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-17-05';
-import { HUD } from './hud.js?v=2026-12-17-05';
-import { Auth } from './auth.js?v=2026-12-17-05';
-import { VoiceID } from './voice-id.js?v=2026-12-17-05';
-import { Vault, formatBytes } from './vault.js?v=2026-12-17-05';
-import { Drive } from './drive.js?v=2026-12-17-05';
-import { ToolServer } from './tool-server.js?v=2026-12-17-05';
+} from './gemini-engine.js?v=2026-12-17-06';
+import { HUD } from './hud.js?v=2026-12-17-06';
+import { Auth } from './auth.js?v=2026-12-17-06';
+import { VoiceID } from './voice-id.js?v=2026-12-17-06';
+import { Vault, formatBytes } from './vault.js?v=2026-12-17-06';
+import { Drive } from './drive.js?v=2026-12-17-06';
+import { ToolServer } from './tool-server.js?v=2026-12-17-06';
 
 const $ = (id) => document.getElementById(id);
 
@@ -600,10 +600,12 @@ async function submitChatText(rawText) {
   };
 
   try {
+    // Fast path: direct streaming generateContent/interactions (no live websocket handshake).
     const result = await runAgentTurn(text, hooks);
     syncRenderer.finish(result.text);
 
     Store.updateMessage(assistantMsg.id, { text: result.text, tools: result.tools });
+
     isChatBusy = false;
     currentAbortCtrl = null;
     updateChatHeaderControls();
@@ -1406,6 +1408,13 @@ function renderSettings() {
           <div><b>Default Language</b><small>Auto-adapts when speaking or typing</small></div>
           <div class="seg">${langBtns}</div>
         </div>
+        <div class="sr wrap">
+          <div><b>User Name / Title</b><small>JARVIS will call you by this name (examples: Sir, Boss, Shagor). Leave empty for no title.</small></div>
+          <div class="rowbtns" style="width:100%;max-width:420px;">
+            <input class="aiin" id="setUserTitle" type="text" maxlength="24" autocomplete="off" spellcheck="false" placeholder="Sir / Boss / Shagor" value="${escapeHtml(s.userTitle || '')}" style="min-width:0;flex:1;">
+            <button class="pill-btn" id="btnSaveUserTitle" type="button">SAVE</button>
+          </div>
+        </div>
         <div class="sr">
           <div><b>Auto-Speak Chat Replies</b><small>Same voice as realtime · falls back automatically</small></div>
           <button class="tg" role="switch" data-tg="autoSpeak" aria-checked="${!!s.autoSpeak}"></button>
@@ -2031,7 +2040,15 @@ async function restoreVaultFromCloud() {
   } catch { return false; }
 }
 
-window.__jarvisVaultChanged = () => { try { scheduleCloudSave(); } catch {} };
+let _vaultMirrorTimer = null;
+window.__jarvisVaultChanged = () => {
+  try { scheduleCloudSave(); } catch {}
+  try { window.__jarvisRefreshStorage?.(); } catch {}
+  try {
+    clearTimeout(_vaultMirrorTimer);
+    _vaultMirrorTimer = setTimeout(() => { try { window.__jarvisMirrorDrive?.(); } catch {} }, 1200);
+  } catch {}
+};
 
 // Mirror every JARVIS vault file into the SAME folder hierarchy in Google Drive.
 // /projects/<name>/... -> Projects/<name>/...  (one folder per project, no mixing)
@@ -4194,7 +4211,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-17-05';
+    const SW_BUILD = '2026-12-17-06';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4260,6 +4277,15 @@ function init() {
   $('btnSetBack')?.addEventListener('click', () => closePane('setView'));
   $('settingsBody')?.addEventListener('click', async (e) => {
     const t = e.target;
+    if (t.id === 'btnSaveUserTitle') {
+      const inp = $('setUserTitle');
+      const raw = String(inp?.value || '');
+      Store.updateSettings({ userTitle: raw });
+      const saved = Store.getSettings().userTitle || '';
+      if (inp) inp.value = saved;
+      toast(saved ? `Name saved: ${saved}` : 'Name/title cleared.');
+      return;
+    }
     const voiceBtn = t.closest('[data-voice]');
     if (voiceBtn) {
       const v = voiceBtn.dataset.voice;

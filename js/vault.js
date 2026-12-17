@@ -27,9 +27,14 @@ function load() {
   return { dirs: [...DEFAULTS], files: [] };
 }
 
+function notifyChanged() {
+  try { window.__jarvisVaultChanged?.(); } catch {}
+}
+
 function save(state) {
   try {
     localStorage.setItem(KEY, JSON.stringify(state));
+    notifyChanged();
     return true;
   } catch (e) {
     console.warn('vault save failed', e);

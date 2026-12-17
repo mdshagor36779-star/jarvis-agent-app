@@ -5,10 +5,10 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-17-05';
-import { AudioEngine } from './audio.js?v=2026-12-17-05';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-17-05';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-17-05';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-17-06';
+import { AudioEngine } from './audio.js?v=2026-12-17-06';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-17-06';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-17-06';
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SETUP_TIMEOUT_MS = 7000;
@@ -112,13 +112,17 @@ function buildLiveInstruction() {
     : s.lang === 'auto'
       ? 'LANGUAGE RULE: match the language of the user\'s last sentence, and never mix two languages inside one sentence.'
       : 'LANGUAGE LOCK: speak only clear, natural Bangla (bn-IN), even if the user speaks English. Never switch to English and never mix English words into a Bangla sentence.';
+  const userTitle = String(s.userTitle || '').trim();
+  const userRule = userTitle
+    ? `Call the user "${userTitle}" naturally when appropriate. Do not replace it with Sir unless "${userTitle}" is Sir.`
+    : 'Do not use Sir/Boss by default; address the user naturally without a forced title.';
 
   const mems = Store.getMemories();
   const memBlock = mems.length
     ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
     : '';
 
-  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak slowly and clearly, with natural pauses, like a human on a phone call. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences. Detail only when the user asks. No long greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule}\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS / MYRAA / ARLO / FINN), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools (Storage has mobile files and Google Drive), and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
+  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak naturally and clearly. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences. Detail only when the user asks. No long greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule} ${userRule}\nGREETING RULE: If user says hello/hi/hey/হ্যালো/হাই, reply with hello/hi in the same language. Never reply with "নমস্কার".\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS / MYRAA / ARLO / FINN), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools (Storage has mobile files and Google Drive), user name/title setting, and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
 }
 
 function buildChatInstruction() {
@@ -129,6 +133,10 @@ function buildChatInstruction() {
     : s.lang === 'auto'
       ? 'LANGUAGE RULE: answer in the same language as the user\'s message. Never mix two languages in one sentence.'
       : 'LANGUAGE LOCK: answer only in clear, natural Bangla (Bengali script), even if the user writes English. Never answer in English and never write Bangla in Latin letters.';
+  const userTitle = String(s.userTitle || '').trim();
+  const userRule = userTitle
+    ? `Call the user "${userTitle}" naturally when appropriate. Do not replace it with Sir unless "${userTitle}" is Sir.`
+    : 'Do not use Sir/Boss by default; address the user naturally without a forced title.';
 
   const mems = Store.getMemories();
   const memBlock = mems.length
@@ -137,9 +145,10 @@ function buildChatInstruction() {
 
   return `${mode.prompt}
 You are replying to a typed chat message. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences; a task report is at most 3 short lines. Detail only when the user explicitly asks. No long greeting, no filler, no repeating the question, no extra suggestions, no offers of help. Never invent facts; if you are unsure, say so plainly. Stay strictly on the user's task.
+Greeting rule: for hello/hi/hey/হ্যালো/হাই reply with hello/hi in same language. Never reply with "নমস্কার".
 The reply is spoken aloud at the same time, so write clean, natural sentences (no markdown tables, no code blocks in normal answers).
-APP KNOWLEDGE: you run inside this JARVIS app and know its settings and tools (models, JARVIS/MYRAA/ARLO/FINN voices, language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage, telemetry cards). Explain them accurately and briefly; never claim a feature that is not real.
-${langRule}
+APP KNOWLEDGE: you run inside this JARVIS app and know its settings and tools (models, JARVIS/MYRAA/ARLO/FINN voices, language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage, user name/title setting, telemetry cards). Explain them accurately and briefly; never claim a feature that is not real.
+${langRule} ${userRule}
 Current local time: ${new Date().toString()}.${memBlock}`;
 }
 

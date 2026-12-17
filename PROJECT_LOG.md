@@ -42,6 +42,15 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
+### 2026-12-17 — `2026-12-17-06` (Voice speed/stability + greeting/name setting + storage sync refresh)
+- User reported: after changing voice, voice chat gave repeated errors and got stuck; reply speed became slow in voice/text; AI greeted with "নমস্কার" instead of hello/hi; wanted setting for user name/title so JARVIS addresses user by that name and respects Sir/Boss/Shagor; app-stored files not visible in storage until Drive checked.
+- `js/gemini-engine.js`: removed duplicate TTS enqueue on chat completion (agent turn already streams/speaks), reducing lag/stutter/double-speak; added user-title + greeting rules in system instruction (hello/hi rule, no forced নমস্কার on hello).
+- `js/gemini-live.js`: chat/live instructions updated with user title rule and hello/hi greeting rule.
+- `js/store.js` + `js/app.js` settings: added `User Name / Title` field (saved/sanitized). Empty clears forced title; values like Sir/Boss/Shagor allowed.
+- `js/vault.js`: vault save now triggers `__jarvisVaultChanged` so storage UI/cloud/drive mirror refreshes when app writes files.
+- `js/app.js`: vault change now schedules Drive mirror and refreshes storage UI; Drive folder load shows cached data then background syncs from Drive and refreshes if new files found.
+- Build stamp bumped to `2026-12-17-06`.
+
 ### 2026-12-17 — `2026-12-17-05` (Drive storage manager UX: faster refresh, file options menu, no stale folder reopen)
 - User reported: Drive files added from Google Drive were not visible in app; folder rows too small; folder/file open slow; storage should feel realtime/professional; reopening storage returned to old folder; no file options (delete/move/copy/rename/details/download).
 - `js/drive.js`: `list()` now uses short 15s cache (instead of 120s) and fetches fresh when forced; added `deleteFile/renameFile/moveFile/copyFile/getFile` helpers.
