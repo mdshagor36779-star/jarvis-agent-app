@@ -13,6 +13,7 @@ const REDIRECT_MODE_KEY = 'jarvis_gdrive_redirect_mode'; // 'loopback' | 'web_re
 const TOKEN_KEY = 'jarvis_gdrive_token';
 const STATE_KEY = 'jarvis_gdrive_oauth_state';
 const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
+const FLOW_KEY = 'jarvis_gdrive_oauth_flow';
 const RETURN_KEY = 'jarvis_gdrive_return';
 const SILENT_RETRY_KEY = 'jarvis_gdrive_silent_retry_at';
 
@@ -80,18 +81,35 @@ function saveToken(token, expiresIn, refreshToken = null) {
   localStorage.removeItem(SILENT_RETRY_KEY);
 }
 
-function redirectUri() {
+function currentRedirectUri(modeOverride = '') {
   if (!isApkRuntime()) {
     const p = location.pathname.replace(/index\.html$/, '');
     const norm = p.endsWith('/') ? p : (p + '/');
     return location.origin + norm;
   }
-  const mode = localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay';
-  if (mode === 'loopback') {
-    return localStorage.getItem(LOOPBACK_URI_KEY) || APK_SCHEME_URI;
+  // The built-in client is a Web OAuth client (no secret). Google only
+  // accepts the registered HTTPS redirect for it; loopback/custom-scheme
+  // redirects fail with redirect_uri_mismatch / invalid_request.
+  const secret = localStorage.getItem(SECRET_KEY) || '';
+  const mode = modeOverride || localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay';
+  if (secret && mode === 'loopback') {
+    return localStorage.getItem(LOOPBACK_URI_KEY) || WEB_RELAY_URI;
   }
-  if (mode === 'custom_scheme') return APK_SCHEME_URI;
+  if (secret && mode === 'custom_scheme') return APK_SCHEME_URI;
   return WEB_RELAY_URI;
+}
+
+function redirectUri() {
+  return currentRedirectUri();
+}
+
+function clearOAuthFlow({ keepVerifier = false } = {}) {
+  try {
+    localStorage.removeItem(STATE_KEY);
+    localStorage.removeItem(FLOW_KEY);
+    if (!keepVerifier) localStorage.removeItem(VERIFIER_KEY);
+  } catch { /* ignore */ }
+  try { sessionStorage.removeItem(STATE_KEY); } catch { /* ignore */ }
 }
 
 function b64Url(bytes) {
@@ -140,11 +158,10 @@ function parseOAuthParams(hashStr, searchStr) {
   const hash = String(hashStr || '').replace(/^#/, '');
   const search = String(searchStr || '').replace(/^\?/, '');
 
-  if (/(^|&)error=/.test(hash)) {
-    const p = new URLSearchParams(hash);
+  if (/(^|&)error=/.test(hash) || /(^|[?&])error=/.test(search)) {
+    const p = new URLSearchParams(hash || search);
     const state = p.get('state') || '';
-    localStorage.removeItem(STATE_KEY);
-    sessionStorage.removeItem(STATE_KEY);
+    clearOAuthFlow();
     setTimeout(() => {
       oauthListeners.forEach(fn => {
         try { fn({ ok: false, error: p.get('error') || 'access_denied', silent: /silent/i.test(state) }); } catch {}
@@ -160,8 +177,7 @@ function parseOAuthParams(hashStr, searchStr) {
     const expected = localStorage.getItem(STATE_KEY) || sessionStorage.getItem(STATE_KEY) || '';
     if (!token || (expected && state !== expected)) return false;
     saveToken(token, p.get('expires_in'));
-    localStorage.removeItem(STATE_KEY);
-    sessionStorage.removeItem(STATE_KEY);
+    clearOAuthFlow();
     try { history.replaceState(null, '', location.pathname + location.search); } catch {}
     return true;
   }
@@ -174,15 +190,18 @@ async function exchangeAuthCode(code, redirectOverride = '') {
   const clientId = localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || '';
   const clientSecret = localStorage.getItem(SECRET_KEY) || '';
   const verifier = localStorage.getItem(VERIFIER_KEY) || '';
+  const flow = readJson(FLOW_KEY, null);
+  // Always exchange with the exact redirect_uri that started authorization.
+  const redirect = redirectOverride
+    || flow?.redirectUri
+    || (isApkRuntime() ? currentRedirectUri() : redirectUri());
   if (!clientId || !verifier) throw new Error('Missing PKCE verifier or client ID.');
   const paramsObj = {
     client_id: clientId,
     code,
     code_verifier: verifier,
     grant_type: 'authorization_code',
-    // The code in an APK deep link was issued for the web relay page, even if
-    // a stale loopback/custom-scheme mode is still saved locally.
-    redirect_uri: redirectOverride || redirectUri(),
+    redirect_uri: redirect,
   };
   if (clientSecret) paramsObj.client_secret = clientSecret;
   const body = new URLSearchParams(paramsObj);
@@ -196,8 +215,7 @@ async function exchangeAuthCode(code, redirectOverride = '') {
     throw new Error(data.error_description || data.error || 'Token exchange failed');
   }
   saveToken(data.access_token, data.expires_in, data.refresh_token);
-  localStorage.removeItem(VERIFIER_KEY);
-  localStorage.removeItem(STATE_KEY);
+  clearOAuthFlow();
   localStorage.removeItem(LOOPBACK_URI_KEY);
   return true;
 }
@@ -260,7 +278,8 @@ window.__jarvisOAuthCallback = async (callbackUrl) => {
     if (err) {
       const state = hashParams.get('state') || queryParams.get('state') || '';
       const silent = /silent/i.test(state);
-      // Silent refresh failed because Google needs interaction: open normal sign-in once.
+      clearOAuthFlow();
+      // Silent renewal failed because Google needs interaction: open normal sign-in once.
       if (silent && /interaction_required|login_required|consent_required|access_denied/i.test(err)) {
         setTimeout(() => { try { Drive.connect(); } catch {} }, 250);
         return;
@@ -268,27 +287,35 @@ window.__jarvisOAuthCallback = async (callbackUrl) => {
       oauthListeners.forEach(fn => { try { fn({ ok: false, error: err, silent }); } catch {} });
       return;
     }
-    const token = hashParams.get('access_token');
+    const token = hashParams.get('access_token') || queryParams.get('access_token');
     if (token) {
-      const state = hashParams.get('state') || '';
-      const expected = localStorage.getItem(STATE_KEY) || '';
+      const state = hashParams.get('state') || queryParams.get('state') || '';
+      const expected = localStorage.getItem(STATE_KEY) || sessionStorage.getItem(STATE_KEY) || '';
       if (expected && state !== expected) {
+        clearOAuthFlow();
         oauthListeners.forEach(fn => { try { fn({ ok: false, error: 'OAuth state mismatch' }); } catch {} });
         return;
       }
-      saveToken(token, hashParams.get('expires_in'));
-      localStorage.removeItem(STATE_KEY);
+      saveToken(token, hashParams.get('expires_in') || queryParams.get('expires_in'));
+      clearOAuthFlow();
+      localStorage.removeItem(LOOPBACK_URI_KEY);
       oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
       return;
     }
     const code = queryParams.get('code');
     if (code) {
-      await exchangeAuthCode(code, WEB_RELAY_URI);
-      localStorage.removeItem(STATE_KEY);
-      localStorage.removeItem(VERIFIER_KEY);
+      const state = queryParams.get('state') || hashParams.get('state') || '';
+      const expected = localStorage.getItem(STATE_KEY) || sessionStorage.getItem(STATE_KEY) || '';
+      if (expected && state && state !== expected) {
+        clearOAuthFlow();
+        oauthListeners.forEach(fn => { try { fn({ ok: false, error: 'OAuth state mismatch' }); } catch {} });
+        return;
+      }
+      await exchangeAuthCode(code);
       oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
     }
   } catch (e) {
+    clearOAuthFlow();
     oauthListeners.forEach(fn => { try { fn({ ok: false, error: e.message || 'OAuth callback error' }); } catch {} });
   }
 };
@@ -463,9 +490,9 @@ export const Drive = {
   configured() { return !!(localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID); },
   clientId() { return localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || ''; },
   clientSecret() { return localStorage.getItem(SECRET_KEY) || ''; },
-  redirectMode() { return localStorage.getItem(REDIRECT_MODE_KEY) || 'loopback'; },
+  redirectMode() { return localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay'; },
   setRedirectMode(m) {
-    const valid = ['loopback', 'custom_scheme', 'web_relay'].includes(m) ? m : 'loopback';
+    const valid = ['loopback', 'custom_scheme', 'web_relay'].includes(m) ? m : 'web_relay';
     localStorage.setItem(REDIRECT_MODE_KEY, valid);
   },
   consumedReturn() { return _oauthReturned; },
@@ -496,6 +523,9 @@ export const Drive = {
       else localStorage.removeItem(SECRET_KEY);
     }
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(VERIFIER_KEY);
+    localStorage.removeItem(STATE_KEY);
+    localStorage.removeItem(FLOW_KEY);
     folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
     return { ok: true };
   },
@@ -568,27 +598,69 @@ export const Drive = {
     sessionStorage.setItem(STATE_KEY, state);
     localStorage.setItem(RETURN_KEY, String(Date.now()));
 
+    const clientSecret = this.clientSecret();
     let mode = this.redirectMode();
-    if (apk && mode === 'loopback' && !silent && window.JarvisNative?.startLoopbackOAuth) {
-      try {
-        const lb = JSON.parse(window.JarvisNative.startLoopbackOAuth());
-        if (lb?.ok && lb.redirectUri) localStorage.setItem(LOOPBACK_URI_KEY, lb.redirectUri);
-        else mode = 'custom_scheme';
-      } catch { mode = 'custom_scheme'; }
-    } else if (apk && mode === 'loopback' && !window.JarvisNative?.startLoopbackOAuth) {
-      mode = 'custom_scheme';
+    // A Web OAuth client (including the built-in client ID) has no secret and
+    // cannot use the authorization-code exchange or loopback/custom-scheme
+    // redirects. It must use the registered HTTPS page with the implicit token
+    // flow. Ignore stale loopback settings from older builds in that case.
+    if (!clientSecret || !apk) mode = 'web_relay';
+    if (!apk) mode = 'web';
+
+    let loopbackUri = '';
+    const wantsCodeFlow = apk && !silent && !!clientSecret
+      && (mode === 'loopback' || mode === 'custom_scheme');
+    if (wantsCodeFlow && mode === 'loopback') {
+      if (window.JarvisNative && typeof window.JarvisNative.startLoopbackOAuth === 'function') {
+        try {
+          const lb = JSON.parse(window.JarvisNative.startLoopbackOAuth());
+          if (lb?.ok && lb.redirectUri) {
+            loopbackUri = lb.redirectUri;
+            localStorage.setItem(LOOPBACK_URI_KEY, loopbackUri);
+          } else {
+            mode = 'web_relay';
+          }
+        } catch { mode = 'web_relay'; }
+      } else {
+        mode = 'web_relay';
+      }
     }
+    const useCodeFlow = apk && !silent && !!clientSecret
+      && (mode === 'loopback' || mode === 'custom_scheme');
+
+    let redirect = WEB_RELAY_URI;
+    if (!apk) {
+      const p = location.pathname.replace(/index\.html$/, '');
+      const norm = p.endsWith('/') ? p : (p + '/');
+      redirect = location.origin + norm;
+    } else if (useCodeFlow && mode === 'loopback' && loopbackUri) {
+      redirect = loopbackUri;
+    } else if (useCodeFlow && mode === 'custom_scheme') {
+      redirect = APK_SCHEME_URI;
+    } else {
+      mode = 'web_relay';
+      redirect = WEB_RELAY_URI;
+    }
+    // Persist the exact redirect URI used for this authorization so the token
+    // exchange / deep-link callback always sends the same value to Google.
+    localStorage.setItem(FLOW_KEY, JSON.stringify({
+      redirectUri: redirect,
+      mode,
+      codeFlow: useCodeFlow,
+      silent: !!silent,
+      at: Date.now(),
+    }));
 
     const paramsObj = {
       client_id: clientId,
-      redirect_uri: redirectUri(),
+      redirect_uri: redirect,
       scope: SCOPE,
       include_granted_scopes: 'true',
       prompt: silent ? 'none' : 'select_account consent',
       state,
     };
 
-    if (apk && !silent && (mode === 'loopback' || mode === 'custom_scheme')) {
+    if (useCodeFlow) {
       const pkce = await createPkcePair();
       localStorage.setItem(VERIFIER_KEY, pkce.verifier);
       paramsObj.response_type = 'code';
@@ -596,6 +668,7 @@ export const Drive = {
       paramsObj.code_challenge_method = 'S256';
       paramsObj.access_type = 'offline';
     } else {
+      localStorage.removeItem(VERIFIER_KEY);
       paramsObj.response_type = 'token';
     }
 
@@ -615,6 +688,8 @@ export const Drive = {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
+    localStorage.removeItem(FLOW_KEY);
+    localStorage.removeItem(LOOPBACK_URI_KEY);
     localStorage.removeItem(SILENT_RETRY_KEY);
     folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
   },

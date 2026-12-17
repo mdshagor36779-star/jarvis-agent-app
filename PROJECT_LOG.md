@@ -42,6 +42,18 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
+### 2026-12-17 — `2026-12-17-01` (Drive OAuth sign-complete fix for Web-client APK + persistent Firebase login restore)
+- **User-reported issues**: after Google sign-in the app still showed `sign not complete` / sign-in failed, and after clearing the app from recents / reopening the APK the account login did not persist (user had to sign in again).
+- **Root cause (Drive)**: the built-in OAuth client ID is a **Web** client (`...apps.googleusercontent.com`) with no client secret. The APK was starting the native loopback server but `connect()` still built the auth URL with the default web-relay `redirect_uri` and PKCE/code assumptions for the Web client path; `__jarvisOAuthCallback()` also hard-coded code exchange to `WEB_RELAY_URI`. Token exchange against `oauth2.googleapis.com/token` fails for this Web client with `client_secret is missing`, so the sign-in could not complete.
+- **Root cause (login persistence)**: boot raced `Auth.init()` with a fixed 3200 ms window and read `currentUser()` before Firebase had fully rehydrated IndexedDB/local persistence; on a slow restore it treated the transient null as signed-out, removed `jarvis_had_session`, and showed login. `handleAuthUser(null)` also cleared the session marker during startup windows.
+- **Fixes implemented**:
+  - `js/drive.js`: added `FLOW_KEY` and `clearOAuthFlow()`; choose the OAuth flow from the actual client capability. Built-in Web client (no secret) now uses implicit token flow (`response_type=token`) with the registered HTTPS redirect `https://mdshagor36779-star.github.io/jarvis-agent-app/` in both web and APK (no loopback/PKCE/code exchange). Imported Desktop (`installed`) client JSON with a secret still uses PKCE code flow + loopback/custom scheme and stores the exact redirect URI in `FLOW_KEY`; `exchangeAuthCode()` now uses that exact stored redirect URI.
+  - `js/drive.js`: `__jarvisOAuthCallback()` now accepts token/code in hash or query, validates `state` for both token and code paths, clears flow state on success/error, uses the stored redirect URI for code exchange, and reports state-mismatch errors to the in-storage panel.
+  - `js/auth.js`: added `Auth.waitForInitialUser()` using `auth.authStateReady()` when available, with `onAuthStateChanged` fallback, so boot waits for real Firebase persistence restoration.
+  - `js/app.js`: bind auth listener before reading initial auth state; await `Auth.waitForInitialUser()` (longer when a previous session existed); do not delete `jarvis_had_session` on transient startup nulls/offline init failure; re-check current user after minimum boot wait; keep the session marker for real restored sessions.
+  - Build stamp bumped to `2026-12-17-01` across `index.html`, `sw.js`, `js/*.js`, `SW_BUILD`.
+  - Syntax verified with `node --check js/app.js js/auth.js js/drive.js sw.js`.
+
 ### 2026-12-16 — `2026-12-16-06` (In-storage sign/prepare panel with CLOSE, Home-on-reopen, passcode lock restored)
 - **User requirement**: Google sign-in / folder-create UI must be a floating panel **inside the JARVIS STORAGE box only** (not a global blocker), must have CLOSE, must close on Back/cancel/exit, must show a sign-failed message if the user returns without signing in, and must open the folder-create panel immediately on a successful return. A fresh app open must land on Home, not the previous folder/chat pane. Restore the removed password (passcode lock) screen: open = loading → login → password; if already logged in = loading → password (no login).
 - **Fixes implemented**:

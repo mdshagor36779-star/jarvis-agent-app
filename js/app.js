@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-16-06';
-import { AudioEngine } from './audio.js?v=2026-12-16-06';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-16-06';
-import { LiveTts } from './live-tts.js?v=2026-12-16-06';
+} from './store.js?v=2026-12-17-01';
+import { AudioEngine } from './audio.js?v=2026-12-17-01';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-01';
+import { LiveTts } from './live-tts.js?v=2026-12-17-01';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-16-06';
-import { HUD } from './hud.js?v=2026-12-16-06';
-import { Auth } from './auth.js?v=2026-12-16-06';
-import { VoiceID } from './voice-id.js?v=2026-12-16-06';
-import { Vault, formatBytes } from './vault.js?v=2026-12-16-06';
-import { Drive } from './drive.js?v=2026-12-16-06';
-import { ToolServer } from './tool-server.js?v=2026-12-16-06';
+} from './gemini-engine.js?v=2026-12-17-01';
+import { HUD } from './hud.js?v=2026-12-17-01';
+import { Auth } from './auth.js?v=2026-12-17-01';
+import { VoiceID } from './voice-id.js?v=2026-12-17-01';
+import { Vault, formatBytes } from './vault.js?v=2026-12-17-01';
+import { Drive } from './drive.js?v=2026-12-17-01';
+import { ToolServer } from './tool-server.js?v=2026-12-17-01';
 
 const $ = (id) => document.getElementById(id);
 
@@ -4027,7 +4027,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-16-06';
+    const SW_BUILD = '2026-12-17-01';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4436,7 +4436,9 @@ function handleAuthUser(user) {
     enterAppFromCloud();
   } else {
     _authHandledUser = false;
-    if (restoringSession) return;
+    // During startup, Firebase may emit a transient null before persistence is
+    // restored. Never wipe the session marker or force login in that window.
+    if (restoringSession || authSubmitInFlight) return;
     try { localStorage.removeItem('jarvis_had_session'); } catch {}
     sessionStorage.removeItem('jarvis_auth_synced');
     const host = $('authHost');
@@ -4484,20 +4486,6 @@ async function boot() {
   const initTask = Auth.init().then((r) => { initRes = r; }).catch((e) => { initErr = e; });
   await Promise.race([initTask, sleep(3200)]);
 
-  const user = Auth.currentUser();
-  let earlySync = null;
-  if (user) {
-    resetWorkspaceForSwitch(user.uid);
-    earlySync = syncCloudToLocal().then(() => { Store.reloadFromStorage(); }).catch(() => {});
-  }
-
-  // Wait for both loading bar completion (MIN_BOOT_MS) AND initial cloud sync (if signed in).
-  const wait = MIN_BOOT_MS - (performance.now() - t0);
-  await Promise.all([
-    wait > 0 ? sleep(wait) : Promise.resolve(),
-    earlySync ? Promise.race([earlySync, sleep(2200)]) : Promise.resolve(),
-  ]);
-
   // Show destination underneath #introHost BEFORE fading #boot out so there is
   // never a blank or black frame between loading and Login/Home.
   const openLogin = () => {
@@ -4507,6 +4495,8 @@ async function boot() {
 
   if (initErr) {
     console.warn('Auth init failed', initErr);
+    // Keep a previous session marker so a transient offline boot doesn't
+    // strand the user in a forced login screen on next launch.
     openLogin();
     setAuthMsg('Could not reach the login service. Check your internet, then tap LOG IN to retry.');
     Auth.init().then(() => bindAuthListener()).catch(() => {});
@@ -4521,6 +4511,32 @@ async function boot() {
     return;
   }
 
+  // Bind listener before reading initial auth state so restored sessions are
+  // never missed, and wait for Firebase to rehydrate persistence.
+  bindAuthListener();
+  restoringSession = hadSession;
+  let user = Auth.currentUser();
+  if (!user) {
+    try { user = await Auth.waitForInitialUser(hadSession ? 9000 : 2500); } catch { user = Auth.currentUser(); }
+  }
+  restoringSession = false;
+
+  let earlySync = null;
+  if (user) {
+    resetWorkspaceForSwitch(user.uid);
+    earlySync = syncCloudToLocal().then(() => { Store.reloadFromStorage(); }).catch(() => {});
+  }
+
+  // Wait for both loading bar completion (MIN_BOOT_MS) AND initial cloud sync (if signed in).
+  const wait = MIN_BOOT_MS - (performance.now() - t0);
+  await Promise.all([
+    wait > 0 ? sleep(wait) : Promise.resolve(),
+    earlySync ? Promise.race([earlySync, sleep(2200)]) : Promise.resolve(),
+  ]);
+
+  // Re-check once more after the minimum boot wait; persistence can finish late.
+  if (!user) user = Auth.currentUser() || await Auth.waitForInitialUser(hadSession ? 4000 : 600).catch(() => null);
+
   if (user) {
     localStorage.setItem('jarvis_had_session', '1');
     _authHandledUser = true;
@@ -4529,26 +4545,36 @@ async function boot() {
     startAppOnce();
     refreshFromStore();
     finishBootLoader();
-    bindAuthListener();
     restoreVaultFromCloud().catch(() => {});
     return;
   }
 
   if (hadSession) {
+    // Do NOT clear the session marker on a transient null. Keep listener bound
+    // and wait; only show login after the user explicitly signs out or the
+    // auth listener reports a real signed-out state.
     restoringSession = true;
-    bindAuthListener();
     setTimeout(() => {
       restoringSession = false;
-      if (!Auth.currentUser() && $('authHost')?.hidden !== false) {
-        localStorage.removeItem('jarvis_had_session');
-        openLogin();
+      const u = Auth.currentUser();
+      if (u) {
+        if (_authHandledUser) return;
+        _authHandledUser = true;
+        try { localStorage.setItem('jarvis_had_session', '1'); } catch {}
+        hideAuth();
+        document.documentElement.classList.remove('intro', 'lock');
+        startAppOnce();
+        refreshFromStore();
+        finishBootLoader();
+        restoreVaultFromCloud().catch(() => {});
+        return;
       }
-    }, 3500);
+      if ($('authHost')?.hidden !== false) openLogin();
+    }, 4500);
     return;
   }
 
   openLogin();
-  if (initRes.configured) bindAuthListener();
 }
 
 if (document.readyState === 'loading') {

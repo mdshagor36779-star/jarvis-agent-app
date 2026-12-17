@@ -1,4 +1,4 @@
-import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-16-06';
+import { firebaseConfig, hasFirebaseConfig } from './firebase-config.js?v=2026-12-17-01';
 
 let app = null;
 let auth = null;
@@ -82,6 +82,36 @@ export const Auth = {
   onChange(cb) {
     if (!auth || !fb) return () => {};
     return fb.authMod.onAuthStateChanged(auth, (u) => cb(u || null));
+  },
+
+  async waitForInitialUser(timeoutMs = 8000) {
+    if (!auth || !fb?.authMod) return this.currentUser();
+    try {
+      if (typeof auth.authStateReady === 'function') {
+        await Promise.race([
+          auth.authStateReady(),
+          new Promise((resolve) => setTimeout(resolve, timeoutMs)),
+        ]);
+        return this.currentUser();
+      }
+    } catch {}
+    return await new Promise((resolve) => {
+      let done = false;
+      const finish = (u = null) => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        try { unsub && unsub(); } catch {}
+        resolve(u || this.currentUser() || null);
+      };
+      const timer = setTimeout(() => finish(this.currentUser()), timeoutMs);
+      let unsub = () => {};
+      try {
+        unsub = fb.authMod.onAuthStateChanged(auth, (u) => finish(u || null), () => finish(this.currentUser()));
+      } catch {
+        finish(this.currentUser());
+      }
+    });
   },
 
   currentUser() { return auth?.currentUser || null; },
