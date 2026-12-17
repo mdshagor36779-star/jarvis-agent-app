@@ -42,6 +42,16 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
+### 2026-12-17 — `2026-12-17-05` (Drive storage manager UX: faster refresh, file options menu, no stale folder reopen)
+- User reported: Drive files added from Google Drive were not visible in app; folder rows too small; folder/file open slow; storage should feel realtime/professional; reopening storage returned to old folder; no file options (delete/move/copy/rename/details/download).
+- `js/drive.js`: `list()` now uses short 15s cache (instead of 120s) and fetches fresh when forced; added `deleteFile/renameFile/moveFile/copyFile/getFile` helpers.
+- `js/app.js`: removed extra Drive header actions (kept only `+ FOLDER`); folder/file rows enlarged with bigger icon/text (`css/hud.css`).
+- `js/app.js`: added file options menu (⋯ button + long press) with Open/Download/Rename/Copy/Move/Delete/Details/Close for Drive/JARVIS files and basic actions for mobile files.
+- `js/app.js`: Drive folder loads show cached data instantly then refresh from network (`force refresh`) for faster perceived open.
+- `js/app.js`: Storage open now starts at JARVIS STORAGE root (no stale last folder auto-open) and saves last path state helper added.
+- `js/app.js`: OAuth return completion waits briefly for token/connect then runs folder-creation progress panel.
+- Build stamp bumped to `2026-12-17-05`.
+
 ### 2026-12-17 — `2026-12-17-04` (Storage action buttons removed + folder-create progress panel)
 - User requested: remove Upload/Sync/Log out buttons from JARVIS storage header (they came back) and show folder-creation progress in the same sign-in box area while creating Drive folders.
 - `js/app.js`: removed `UPLOAD`, `SYNC APP`, `LOG OUT` buttons and hidden file input from JARVIS storage head; kept `+ FOLDER` only.

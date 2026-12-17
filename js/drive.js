@@ -734,9 +734,10 @@ export const Drive = {
     const parent = folderId || await rootFolder();
     const key = 'list:' + parent;
     const cached = listCache.get(key);
-    if (!force && cached && (Date.now() - cached.at) < 120000) return cached.items;
+    // Short cache for snappy feel, but always allow fresh fetch.
+    if (!force && cached && (Date.now() - cached.at) < 15000) return cached.items;
     const q = encodeURIComponent(`'${parent}' in parents and trashed=false`);
-    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,createdTime,mimeType)&orderBy=folder,name&pageSize=200`);
+    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,createdTime,mimeType,parents)&orderBy=folder,name&pageSize=200`);
     const data = await res.json();
     const raw = (data.files || []).map(f => ({
       id: f.id,
@@ -746,6 +747,7 @@ export const Drive = {
       updatedAt: f.modifiedTime ? Date.parse(f.modifiedTime) : 0,
       createdAt: f.createdTime ? Date.parse(f.createdTime) : 0,
       mimeType: f.mimeType,
+      parents: f.parents || [],
     }));
     // Keep the OLDEST duplicate folder — the same one ensureFolder() reuses.
     // Earlier versions could keep a newer empty duplicate, so files looked missing.
@@ -913,11 +915,51 @@ export const Drive = {
 
   async remove(id) {
     await apiFetch(`${API}/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    listCache.clear();
     return true;
+  },
+
+  async deleteFile(id) { return this.remove(id); },
+
+  async renameFile(id, name) {
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?fields=id,name`, {
+      method: 'PATCH',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: String(name || '').trim() }),
+    });
+    listCache.clear();
+    return res.json();
+  },
+
+  async moveFile(id, newParentId, oldParentId='') {
+    const q = `addParents=${encodeURIComponent(newParentId)}${oldParentId ? `&removeParents=${encodeURIComponent(oldParentId)}` : ''}&fields=id,name,parents`;
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?${q}`, { method: 'PATCH' });
+    listCache.clear();
+    return res.json();
+  },
+
+  async copyFile(id, name, parentId=null) {
+    const body = { name: String(name || 'Copy') };
+    if (parentId) body.parents = [parentId];
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}/copy?fields=id,name,mimeType,parents`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
+    });
+    listCache.clear();
+    return res.json();
+  },
+
+  async getFile(id) {
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?fields=id,name,size,modifiedTime,createdTime,mimeType,parents,webViewLink`);
+    return res.json();
   },
 
   async info() {
     const res = await apiFetch(`${API}/about?fields=user(displayName,emailAddress),storageQuota(limit,usage,usageInDrive)`);
     return res.json();
+  },
+
+  invalidateList(folderId=null) {
+    if (folderId) listCache.delete('list:' + folderId);
+    else listCache.clear();
   },
 };

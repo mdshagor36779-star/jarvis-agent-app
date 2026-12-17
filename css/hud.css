@@ -1304,3 +1304,20 @@ main.app {
 .fm-link-hero p{color:#8fd6ea;font-size:12px;line-height:1.6;margin-bottom:20px;}
 .fm-link-btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 24px;border-radius:11px;border:1px solid rgba(25,200,255,.5);background:linear-gradient(180deg,#19c8ff,#0d86b6);color:#02121d;font-weight:700;letter-spacing:.06em;cursor:pointer;}
 .fm-link-btn:active{transform:translateY(1px);filter:brightness(1.08);}
+
+/* Storage pro file-manager overrides */
+.fm-list { gap: 6px; }
+.fm-item { grid-template-columns: 44px 1fr 40px; gap: 12px; padding: 12px; min-height: 68px; border-radius: 14px; margin-bottom: 0; }
+.fm-ico { width: 42px; height: 42px; border-radius: 12px; }
+.fm-ico svg { width: 22px; height: 22px; }
+.fm-name b { font-size: 13px; font-weight: 500; }
+.fm-name span { font-size: 10px; margin-top: 2px; display:block; }
+.fm-more{width:36px;height:36px;border-radius:10px;border:1px solid rgba(25,200,255,.16);background:rgba(3,16,28,.55);color:var(--txt);font-size:20px;line-height:1;cursor:pointer;}
+.fm-more:active{background:#08334a;border-color:var(--cy);}
+.fm-item.selected{border-color:rgba(25,200,255,.45);background:rgba(8,45,68,.9);}
+.fm-menu{position:sticky;bottom:0;margin-top:10px;padding:12px;border:1px solid rgba(25,200,255,.22);background:rgba(2,10,18,.97);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.35);z-index:5;}
+.fm-menu h4{margin:0 0 4px;font-size:12px;color:var(--hi);word-break:break-word;}
+.fm-menu-meta{margin:0 0 10px;color:var(--muted);font-size:10px;line-height:1.5;}
+.fm-menu-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px;}
+.fm-menu-grid .tool-btn{min-height:40px;font-size:10px;padding:8px;}
+@media (max-width:420px){.fm-menu-grid{grid-template-columns:repeat(2,minmax(0,1fr));}}
