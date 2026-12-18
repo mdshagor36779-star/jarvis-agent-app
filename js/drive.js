@@ -65,7 +65,9 @@ function hydrateListCache() {
     const obj = JSON.parse(localStorage.getItem(LIST_CACHE_KEY) || 'null');
     if (!obj || typeof obj !== 'object') return;
     for (const [k, v] of Object.entries(obj)) {
-      if (Array.isArray(v?.items)) listCache.set(k, { at: Number(v.at) || 0, items: v.items });
+      // Treat the persisted snapshot as fresh for the first paint so a cold
+      // open shows files instantly; loadDriveFolder then refreshes with force.
+      if (Array.isArray(v?.items)) listCache.set(k, { at: Date.now(), items: v.items });
     }
   } catch { /* ignore */ }
 }

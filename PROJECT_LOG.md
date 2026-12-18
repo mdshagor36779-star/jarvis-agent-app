@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-18-08` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-18-09` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -42,7 +42,7 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
-### 2026-12-18 — `2026-12-18-08` (Professional JARVIS STORAGE: freeze fixed, working file actions, fast cached open, real action sheet)
+### 2026-12-18 — `2026-12-18-09` (Professional JARVIS STORAGE: freeze fixed, working file actions, fast cached open, real action sheet)
 - User reported: storage did not feel like a professional file manager; after Google sign-in the folder-create/loading panel never appeared; reopening the app took too long to list folders; after listing, opening JARVIS STORAGE froze/stacked the app; file option buttons looked fine but did not work. Asked for a real, working, professional file-manager feel (hold/tap options like a phone file manager), not just UI decoration.
 - **Root cause of freeze/missing panel (critical)**: `renderStorage()` called `window.__jarvisVaultChanged()`, which called `__jarvisRefreshStorage()`, which called `renderStorage()` again — infinite recursion that burned the stack, produced hundreds of DOM re-renders, and swallowed the progress panel before it could paint. `renderStorage()` is now pure; vault writes notify only from `vault.js`.
 - **File actions now actually work in the APK**: Android WebView has no `WebChromeClient`, so `window.prompt()` / `confirm()` were silent no-ops. Added a reusable in-app dialog (`fmPrompt` / `fmConfirm`) with input, Enter/Escape, focus and CANCEL/OK/DELETE buttons; replaced every storage prompt (new folder, new file, rename, move, delete) plus the voice-profile prompt/confirm.
@@ -50,7 +50,7 @@
 - **Sign-in → folder-create panel reliable**: storage opens first, then the panel is set; `prepareDriveStorage()` yields a frame before the slow Drive calls and shows `JARVIS STORAGE READY` briefly. Removed the parallel folder load that used to race the setup.
 - **Fast open**: `js/drive.js` now persists the folder map and list results to `localStorage` and hydrates them on boot, so a fresh app open renders cached folders/files instantly, then refreshes from Drive in the background. All cache invalidations persist too.
 - **Professional polish**: shimmer loading rows, item count in the header, working SORT toggle (name / newest / size), image preview for images in Drive/mobile storage, and CSS for the action sheet, dialog and skeletons.
-- Build stamp bumped to `2026-12-18-08`.
+- Build stamp bumped to `2026-12-18-09`.
 
 ### 2026-12-17 — `2026-12-17-06` (Voice speed/stability + greeting/name setting + storage sync refresh)
 - User reported: after changing voice, voice chat gave repeated errors and got stuck; reply speed became slow in voice/text; AI greeted with "নমস্কার" instead of hello/hi; wanted setting for user name/title so JARVIS addresses user by that name and respects Sir/Boss/Shagor; app-stored files not visible in storage until Drive checked.
