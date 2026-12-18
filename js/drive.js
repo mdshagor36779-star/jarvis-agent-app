@@ -65,9 +65,11 @@ function hydrateListCache() {
     const obj = JSON.parse(localStorage.getItem(LIST_CACHE_KEY) || 'null');
     if (!obj || typeof obj !== 'object') return;
     for (const [k, v] of Object.entries(obj)) {
-      // Treat the persisted snapshot as fresh for the first paint so a cold
-      // open shows files instantly; loadDriveFolder then refreshes with force.
-      if (Array.isArray(v?.items)) listCache.set(k, { at: Date.now(), items: v.items });
+      // Restore the real timestamp. Non-forced reads intentionally use a long
+      // TTL (see list()) so the last known files appear even if the user opens
+      // JARVIS STORAGE minutes after unlocking the app; real refreshes pass
+      // force:true and always go to Drive.
+      if (Array.isArray(v?.items)) listCache.set(k, { at: Number(v.at) || Date.now(), items: v.items });
     }
   } catch { /* ignore */ }
 }
@@ -767,8 +769,13 @@ export const Drive = {
     const parent = folderId || await rootFolder();
     const key = 'list:' + parent;
     const cached = listCache.get(key);
-    // Short cache for snappy feel, but always allow fresh fetch.
-    if (!force && cached && (Date.now() - cached.at) < 15000) return cached.items;
+    // Non-forced reads mean "show what we already know" — the instant first
+    // paint after a cold open or after unlocking. A short TTL here made files
+    // vanish if the user waited a minute in Home before opening Storage. Every
+    // real refresh (pull-to-refresh, folder change, sync) passes force:true,
+    // so a long TTL only prevents pointless 401/network work, never staleness.
+    const CACHED_READ_TTL = 24 * 60 * 60 * 1000;
+    if (!force && cached && (Date.now() - cached.at) < CACHED_READ_TTL) return cached.items;
     const q = encodeURIComponent(`'${parent}' in parents and trashed=false`);
     const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,size,modifiedTime,createdTime,mimeType,parents)&orderBy=folder,name&pageSize=200`);
     const data = await res.json();

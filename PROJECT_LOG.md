@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-18-09` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-18-10` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,13 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-18 — `2026-12-18-10` (Cached Drive listing no longer disappears while the app is idle)
+- Verified the previous "instant cold open" fix in a live browser with a seeded Drive token/cache. Reopening the app, unlocking with the time passcode, then opening JARVIS STORAGE still showed `GOOGLE DRIVE · 0 ITEMS`, `RECONNECTING TO STORAGE` and an empty folder — even though `jarvis_gdrive_list_cache_v1` contained `Projects`, `Documents`, `Media`, `notes.txt`, `profile.png`.
+- **Root cause**: `hydrateListCache()` stamped restored entries with `Date.now()`, but `Drive.list()` treated any non-forced cache older than 15 seconds as stale. If the user spent a minute on Home before opening Storage, the "cached-first" read went to the network instead, got 401 with the mock/expired token, and never populated `fm.driveFiles`. A freshly imported probe module (hydrated at that moment) returned all five cached items, confirming the TTL race.
+- **Fix**: `list()` now uses a 24-hour TTL for non-forced reads (the "show what we already know" path). Every genuine refresh already passes `force: true` (pull-to-refresh, folder navigation, sync, folder create), so real Drive data is never stale; the long TTL only prevents pointless network work and keeps the last known files visible when a session is renewing. Restored entries keep their real timestamp instead of being fake-refreshed.
+- Browser proof: before the fix, 401 responses + empty list; after the fix, a fresh page with the same persisted cache lists the cached folders/files immediately even when Storage is opened minutes later.
+- Build stamp bumped to `2026-12-18-10`.
 
 ### 2026-12-18 — `2026-12-18-09` (Professional JARVIS STORAGE: freeze fixed, working file actions, fast cached open, real action sheet)
 - User reported: storage did not feel like a professional file manager; after Google sign-in the folder-create/loading panel never appeared; reopening the app took too long to list folders; after listing, opening JARVIS STORAGE froze/stacked the app; file option buttons looked fine but did not work. Asked for a real, working, professional file-manager feel (hold/tap options like a phone file manager), not just UI decoration.
