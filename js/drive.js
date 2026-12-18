@@ -16,6 +16,10 @@ const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
 const FLOW_KEY = 'jarvis_gdrive_oauth_flow';
 const RETURN_KEY = 'jarvis_gdrive_return';
 const SILENT_RETRY_KEY = 'jarvis_gdrive_silent_retry_at';
+// Persisted cache: opening the app shows the last known Drive folders/files
+// instantly, then refreshes from the network in the background.
+const LIST_CACHE_KEY = 'jarvis_gdrive_list_cache_v1';
+const STRUCT_CACHE_KEY = 'jarvis_gdrive_struct_cache_v1';
 
 const SCOPE = 'https://www.googleapis.com/auth/drive.file';
 const FOLDER_NAME = 'JARVIS STORAGE';
@@ -48,6 +52,33 @@ const dirCache = new Map();
 const listCache = new Map();
 const oauthListeners = new Set();
 let silentReconnectPromise = null;
+
+function persistListCache() {
+  try {
+    const obj = {};
+    for (const [k, v] of listCache) obj[k] = { at: v.at, items: v.items };
+    localStorage.setItem(LIST_CACHE_KEY, JSON.stringify(obj));
+  } catch { /* storage full or disabled: in-memory cache still works */ }
+}
+function hydrateListCache() {
+  try {
+    const obj = JSON.parse(localStorage.getItem(LIST_CACHE_KEY) || 'null');
+    if (!obj || typeof obj !== 'object') return;
+    for (const [k, v] of Object.entries(obj)) {
+      if (Array.isArray(v?.items)) listCache.set(k, { at: Number(v.at) || 0, items: v.items });
+    }
+  } catch { /* ignore */ }
+}
+function persistStruct(root, folders, at) {
+  try { localStorage.setItem(STRUCT_CACHE_KEY, JSON.stringify({ root, folders, at })); } catch {}
+}
+function clearPersistedCache() {
+  try {
+    localStorage.removeItem(LIST_CACHE_KEY);
+    localStorage.removeItem(STRUCT_CACHE_KEY);
+  } catch {}
+}
+hydrateListCache();
 
 function readJson(key, fallback) {
   try { return JSON.parse(localStorage.getItem(key) || 'null') ?? fallback; } catch { return fallback; }
@@ -457,7 +488,7 @@ async function ensureFolder(name, parentId) {
       } catch {}
     }
     dirCache.set(key, id);
-    try { listCache.delete('list:' + (parentId || 'root')); } catch {}
+    try { listCache.delete('list:' + (parentId || 'root')); persistListCache(); } catch {}
     return id;
   })().finally(() => { folderInflight.delete(key); });
   folderInflight.set(key, p);
@@ -546,7 +577,7 @@ export const Drive = {
       localStorage.removeItem(CLIENT_KEY);
       localStorage.removeItem(SECRET_KEY);
       localStorage.removeItem(TOKEN_KEY);
-      folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
+      folderCache = null; dirCache.clear(); listCache.clear(); clearPersistedCache(); this._structureReadyAt = 0; this._lastFolders = null;
       return { ok: true, cleared: true };
     }
     if (!/\.apps\.googleusercontent\.com$/i.test(clean)) {
@@ -562,7 +593,7 @@ export const Drive = {
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
     localStorage.removeItem(FLOW_KEY);
-    folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
+    folderCache = null; dirCache.clear(); listCache.clear(); clearPersistedCache(); this._structureReadyAt = 0; this._lastFolders = null;
     return { ok: true };
   },
 
@@ -727,7 +758,7 @@ export const Drive = {
     localStorage.removeItem(FLOW_KEY);
     localStorage.removeItem(LOOPBACK_URI_KEY);
     localStorage.removeItem(SILENT_RETRY_KEY);
-    folderCache = null; dirCache.clear(); listCache.clear(); this._structureReadyAt = 0; this._lastFolders = null;
+    folderCache = null; dirCache.clear(); listCache.clear(); clearPersistedCache(); this._structureReadyAt = 0; this._lastFolders = null;
   },
 
   async list(folderId, { force = false } = {}) {
@@ -761,6 +792,7 @@ export const Drive = {
     }
     const items = raw.filter(f => !f.dir || keep.has(f.id));
     listCache.set(key, { at: Date.now(), items });
+    persistListCache();
     return items;
   },
 
@@ -812,6 +844,7 @@ export const Drive = {
       }));
       this._structureReadyAt = Date.now();
       this._lastFolders = out;
+      persistStruct(root, out, this._structureReadyAt);
       return { root, folders: out };
     })().finally(() => { this._structurePromise = null; });
     return this._structurePromise;
@@ -846,7 +879,7 @@ export const Drive = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parent] }),
     });
-    try { listCache.delete('list:' + parent); } catch {}
+    try { listCache.delete('list:' + parent); persistListCache(); } catch {}
     try { dirCache.delete(parent + ':' + String(name)); } catch {}
     return res.json();
   },
@@ -878,7 +911,7 @@ export const Drive = {
       headers: { 'Content-Type': contentType },
       body,
     });
-    listCache.delete('list:' + folder);
+    listCache.delete('list:' + folder); persistListCache();
     return res.json();
   },
 
@@ -898,7 +931,7 @@ export const Drive = {
       headers: { 'Content-Type': contentType },
       body,
     });
-    listCache.delete('list:' + folder);
+    listCache.delete('list:' + folder); persistListCache();
     return res.json();
   },
 
@@ -915,7 +948,7 @@ export const Drive = {
 
   async remove(id) {
     await apiFetch(`${API}/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
-    listCache.clear();
+    listCache.clear(); persistListCache();
     return true;
   },
 
@@ -927,14 +960,14 @@ export const Drive = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name: String(name || '').trim() }),
     });
-    listCache.clear();
+    listCache.clear(); persistListCache();
     return res.json();
   },
 
   async moveFile(id, newParentId, oldParentId='') {
     const q = `addParents=${encodeURIComponent(newParentId)}${oldParentId ? `&removeParents=${encodeURIComponent(oldParentId)}` : ''}&fields=id,name,parents`;
     const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?${q}`, { method: 'PATCH' });
-    listCache.clear();
+    listCache.clear(); persistListCache();
     return res.json();
   },
 
@@ -944,7 +977,7 @@ export const Drive = {
     const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}/copy?fields=id,name,mimeType,parents`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body)
     });
-    listCache.clear();
+    listCache.clear(); persistListCache();
     return res.json();
   },
 
@@ -961,5 +994,18 @@ export const Drive = {
   invalidateList(folderId=null) {
     if (folderId) listCache.delete('list:' + folderId);
     else listCache.clear();
+    persistListCache();
   },
 };
+
+// Restore the folder map from the previous session so a fresh app open does
+// not have to re-create / re-check every Drive folder before showing files.
+(function hydrateStruct() {
+  try {
+    const s = JSON.parse(localStorage.getItem(STRUCT_CACHE_KEY) || 'null');
+    if (!s?.root || !s?.folders) return;
+    folderCache = s.root;
+    Drive._lastFolders = s.folders;
+    Drive._structureReadyAt = Number(s.at) || 0;
+  } catch { /* ignore */ }
+})();

@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-17-06';
-import { AudioEngine } from './audio.js?v=2026-12-17-06';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-17-06';
-import { LiveTts } from './live-tts.js?v=2026-12-17-06';
+} from './store.js?v=2026-12-18-07';
+import { AudioEngine } from './audio.js?v=2026-12-18-07';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-18-07';
+import { LiveTts } from './live-tts.js?v=2026-12-18-07';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-17-06';
-import { HUD } from './hud.js?v=2026-12-17-06';
-import { Auth } from './auth.js?v=2026-12-17-06';
-import { VoiceID } from './voice-id.js?v=2026-12-17-06';
-import { Vault, formatBytes } from './vault.js?v=2026-12-17-06';
-import { Drive } from './drive.js?v=2026-12-17-06';
-import { ToolServer } from './tool-server.js?v=2026-12-17-06';
+} from './gemini-engine.js?v=2026-12-18-07';
+import { HUD } from './hud.js?v=2026-12-18-07';
+import { Auth } from './auth.js?v=2026-12-18-07';
+import { VoiceID } from './voice-id.js?v=2026-12-18-07';
+import { Vault, formatBytes } from './vault.js?v=2026-12-18-07';
+import { Drive } from './drive.js?v=2026-12-18-07';
+import { ToolServer } from './tool-server.js?v=2026-12-18-07';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2695,7 +2695,70 @@ function init() {
     drivePanelText: '',
     selected: null, // { source:'drive'|'jarvis'|'mobile', id/path, name, dir, mime, size }
     menu: null,
+    sort: 'name', // 'name' | 'newest' | 'size'
   };
+
+  // ---------- In-app dialogs ----------
+  // Android WebView has no WebChromeClient, so window.prompt()/confirm() do
+  // nothing there. Every storage action uses these real dialogs instead.
+  let _fmDialogResolve = null;
+  function fmDialogHost() {
+    let dlg = $('fmDialog');
+    if (!dlg) {
+      dlg = document.createElement('div');
+      dlg.id = 'fmDialog';
+      dlg.className = 'fm-dialog';
+      dlg.hidden = true;
+      document.body.appendChild(dlg);
+      dlg.addEventListener('click', (e) => {
+        const b = e.target.closest('[data-fm-dlg]');
+        if (!b) return;
+        const ok = b.dataset.fmDlg === 'ok';
+        const input = $('fmDialogInput');
+        fmResolveDialog(ok ? (input ? input.value : true) : (input ? null : false));
+      });
+      dlg.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          const input = $('fmDialogInput');
+          fmResolveDialog(input ? input.value : true);
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          fmResolveDialog($('fmDialogInput') ? null : false);
+        }
+      });
+    }
+    return dlg;
+  }
+  function fmResolveDialog(value) {
+    const dlg = $('fmDialog');
+    if (dlg) { dlg.hidden = true; dlg.innerHTML = ''; }
+    const resolve = _fmDialogResolve;
+    _fmDialogResolve = null;
+    if (resolve) resolve(value);
+  }
+  function fmShowDialog({ title, message = '', value = '', placeholder = '', confirm = 'OK', cancel = 'CANCEL', danger = false, input = false }) {
+    return new Promise((resolve) => {
+      const dlg = fmDialogHost();
+      if (_fmDialogResolve) { const prev = _fmDialogResolve; _fmDialogResolve = null; prev(input ? null : false); }
+      _fmDialogResolve = resolve;
+      dlg.innerHTML = `<div class="fm-dlg-card" role="dialog" aria-modal="true">
+        <h4>${escapeHtml(title || '')}</h4>
+        ${message ? `<p>${escapeHtml(message)}</p>` : ''}
+        ${input ? `<input id="fmDialogInput" type="text" value="${escapeHtml(value)}" placeholder="${escapeHtml(placeholder)}" autocomplete="off" autocapitalize="off" spellcheck="false">` : ''}
+        <div class="fm-dlg-actions">
+          <button type="button" class="tool-btn" data-fm-dlg="cancel">${escapeHtml(cancel)}</button>
+          <button type="button" class="tool-btn primary${danger ? ' danger' : ''}" data-fm-dlg="ok">${escapeHtml(confirm)}</button>
+        </div>
+      </div>`;
+      dlg.hidden = false;
+      if (input) setTimeout(() => { const el = $('fmDialogInput'); if (el) { try { el.focus(); el.select(); } catch {} } }, 40);
+    });
+  }
+  const fmPrompt = (title, message, value = '') => fmShowDialog({ title, message, value, input: true });
+  const fmConfirm = (title, message, danger = false) => fmShowDialog({
+    title, message, danger, confirm: danger ? 'DELETE' : 'OK',
+  });
 
   const FM_LAST_KEY = 'jarvis_storage_last_v1';
   function saveFmLast() {
@@ -2757,6 +2820,15 @@ function init() {
   };
 
   const fmEmpty = (msg) => `<div class="fm-empty">${msg}</div>`;
+  const fmSkeleton = (n = 6) => Array.from({ length: n }, () =>
+    `<div class="fm-skeleton-row"><i></i><span><b></b><small></small></span></div>`).join('');
+  const fmSorted = (items) => {
+    const arr = Array.isArray(items) ? [...items] : [];
+    if (fm.sort === 'newest') arr.sort((a, b) => (Number(b.updatedAt) || 0) - (Number(a.updatedAt) || 0));
+    else if (fm.sort === 'size') arr.sort((a, b) => (Number(b.size) || 0) - (Number(a.size) || 0));
+    else arr.sort((a, b) => (a.dir === b.dir ? 0 : a.dir ? -1 : 1) || String(a.name).localeCompare(String(b.name)));
+    return arr;
+  };
 
   // Floating sign-in / folder-create panel. It lives ONLY inside the JARVIS
   // STORAGE head box (never a global overlay) and always has a CLOSE button.
@@ -2830,7 +2902,7 @@ function init() {
     const connected = Drive.connected();
     if (!connected) return renderDrivePanel();
 
-    const entries = fm.driveFiles || [];
+    const entries = fmSorted(fm.driveFiles);
     const rows = entries.length ? entries.map(f => renderFmRow(
       `data-fm-drive="${escapeHtml(f.id)}" data-fm-drive-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}" data-fm-mime="${escapeHtml(f.mimeType || '')}" data-fm-size="${Number(f.size||0)}"`,
       f.dir,
@@ -2838,7 +2910,7 @@ function init() {
       `${f.dir ? 'Folder' : formatBytes(f.size)}${f.updatedAt ? ' · ' + fmDate(f.updatedAt) : ''}`,
       f.dir ? '›' : '⇩',
       `data-fm-menu="drive" data-fm-id="${escapeHtml(f.id)}" data-fm-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}" data-fm-mime="${escapeHtml(f.mimeType || '')}" data-fm-size="${Number(f.size||0)}"`
-    )).join('') : fmEmpty(fm.driveLoading || fm.drivePreparing ? 'Loading storage…' : 'Empty folder · Pull down to refresh');
+    )).join('') : (fm.driveLoading || fm.drivePreparing ? fmSkeleton() : fmEmpty('This folder is empty · Pull down to refresh'));
 
     const crumbs = fm.drivePath.length
       ? `<button type="button" class="fm-crumb" data-fm="drive-home">JARVIS STORAGE</button>` +
@@ -2874,7 +2946,7 @@ function init() {
             ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn" data-fm-drive-up="1">‹ Back</button>` : '<span class="fm-nav-spacer"></span>'}
             <div class="fm-storage-title-wrap">
               <div class="fm-storage-title">STORAGE</div>
-              <div class="fm-storage-sub">GOOGLE DRIVE</div>
+              <div class="fm-storage-sub">GOOGLE DRIVE · ${entries.length} ITEM${entries.length === 1 ? '' : 'S'}</div>
             </div>
             <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
           </div>
@@ -2883,6 +2955,7 @@ function init() {
           <div class="fm-breadcrumbs">${crumbs}</div>
           <div class="fm-storage-actions">
             <button type="button" class="tool-btn" data-fm="newfolder">+ FOLDER</button>
+            <button type="button" class="tool-btn" data-fm="sort">${fm.sort === 'newest' ? 'SORT: NEWEST' : fm.sort === 'size' ? 'SORT: SIZE' : 'SORT: NAME'}</button>
           </div>
           ${fmPanelHtml()}
         </div>
@@ -2893,7 +2966,9 @@ function init() {
               <b>${escapeHtml(fm.preview.name)}</b>
               <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
             </div>
-            <pre class="fm-preview">${escapeHtml(String(fm.preview.text || '').slice(0, 16000))}</pre>` : ''}
+            ${fm.preview.imageUrl
+              ? `<img class="fm-preview-img" src="${escapeHtml(fm.preview.imageUrl)}" alt="${escapeHtml(fm.preview.name)}">`
+              : `<pre class="fm-preview">${escapeHtml(String(fm.preview.text || '').slice(0, 16000))}</pre>`}` : ''}
         </div>
       </div>`;
   };
@@ -3027,7 +3102,9 @@ function init() {
                   <button type="button" class="tool-btn primary" data-fm="preview-upload-drive">UPLOAD TO JARVIS</button>
                 </div>
               </div>
-              ${fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>` : `<div class="tool-note">${formatBytes(fm.preview.size || 0)}</div>`}` : ''}
+              ${fm.preview.imageUrl ? `<img class="fm-preview-img" src="${escapeHtml(fm.preview.imageUrl)}" alt="${escapeHtml(fm.preview.name)}">`
+                : fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>`
+                : `<div class="tool-note">${formatBytes(fm.preview.size || 0)}</div>`}` : ''}
           </div>
         </div>`;
     }
@@ -3050,31 +3127,59 @@ function init() {
         <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}</pre>` : ''}`;
   };
 
+  const FM_ICONS = {
+    open: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
+    download: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M12 3v12m0 0 4-4m-4 4-4-4M4 18v2h16v-2"/></svg>',
+    rename: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 20h4l10-10-4-4L4 16v4Zm10-14 2-2 4 4-2 2"/></svg>',
+    copy: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></svg>',
+    move: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/><path d="M12 11v6m0 0 2-2m-2 2-2-2"/></svg>',
+    details: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-8h.01"/></svg>',
+    delete: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="M4 7h16M9 7V4h6v3m3 0-1 13H7L6 7m4 4v6m4-6v6"/></svg>',
+    close: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m6 6 12 12M18 6 6 18"/></svg>',
+  };
+  // Options open as a bottom action sheet — like a real mobile file manager.
+  // Only actions that actually work for this item/source are shown.
   const fmMenuHtml = () => {
     const m = fm.menu;
     if (!m) return '';
-    const isDrive = m.source === 'drive';
-    const isJarvis = m.source === 'jarvis';
-    const isMobile = m.source === 'mobile';
-    const actions = [];
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="open">OPEN</button>`);
-    if (!m.dir) actions.push(`<button type="button" class="tool-btn" data-fm-act="download">${isMobile ? 'SAVE' : 'DOWNLOAD'}</button>`);
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="rename">RENAME</button>`);
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="copy">COPY</button>`);
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="move">MOVE</button>`);
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="delete">DELETE</button>`);
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="details">DETAILS</button>`);
-    actions.push(`<button type="button" class="tool-btn" data-fm-act="close-menu">CLOSE</button>`);
-    return `<div class="fm-menu" role="dialog" aria-label="File options">
-      <h4>${escapeHtml(m.name || 'Item')}</h4>
-      <div class="fm-menu-meta">${m.dir ? 'Folder' : formatBytes(m.size || 0)} · ${escapeHtml(m.source || '')}</div>
-      <div class="fm-menu-grid">${actions.join('')}</div>
-    </div>`;
+    const actions = [
+      ['open', 'Open', m.dir ? 'Enter this folder' : 'Preview the file'],
+    ];
+    if (!m.dir && m.source !== 'mobile') {
+      actions.push(['download', 'Save to device', 'Download a copy']);
+    }
+    if (m.source !== 'mobile') {
+      actions.push(['rename', 'Rename', 'Change the name']);
+      if (!m.dir) actions.push(['copy', 'Make a copy', 'Duplicate in this folder']);
+      actions.push(['move', 'Move to…', 'Choose a destination']);
+    }
+    actions.push(['details', 'Details', m.dir ? 'Folder information' : formatBytes(m.size || 0)]);
+    if (m.source !== 'mobile') actions.push(['delete', 'Delete', 'Remove permanently']);
+    actions.push(['close', 'Cancel', 'Close this menu']);
+    const ic = fileIcon(m.dir, m.name);
+    return `<div class="fm-sheet-backdrop" data-fm-act="close-menu"></div>
+      <div class="fm-sheet" role="dialog" aria-label="File options">
+        <div class="fm-sheet-grab"></div>
+        <div class="fm-sheet-head">
+          <span class="fm-ico ${ic.cls}">${ic.html}</span>
+          <span class="fm-sheet-title"><b>${escapeHtml(m.name || 'Item')}</b><small>${m.dir ? 'Folder' : formatBytes(m.size || 0)} · ${escapeHtml(m.source || '')}</small></span>
+          <button type="button" class="fm-sheet-x" data-fm-act="close-menu" aria-label="Close">✕</button>
+        </div>
+        <div class="fm-sheet-list">
+          ${actions.map(([key, label, hint]) => `<button type="button" class="fm-sheet-row${key === 'delete' ? ' danger' : ''}" data-fm-act="${key}">
+            <span class="fm-sheet-ico">${FM_ICONS[key]}</span>
+            <span class="fm-sheet-label"><b>${label}</b><small>${escapeHtml(hint)}</small></span>
+            <span class="fm-sheet-arrow">›</span>
+          </button>`).join('')}
+        </div>
+      </div>`;
   };
 
   const renderStorage = () => {
     if (!toolSheet || toolSheet.hidden) return;
-    try { window.__jarvisVaultChanged?.(); } catch {}
+    // Rendering must be pure. Calling __jarvisVaultChanged here used to call
+    // __jarvisRefreshStorage, which called renderStorage again — an infinite
+    // recursion that froze JARVIS STORAGE. Vault writes notify through vault.js.
     if (!fm.root) { openStorage(); return; }
     const body = $('toolBody');
     if (!body) return;
@@ -3291,6 +3396,8 @@ function init() {
   async function prepareDriveStorage(message) {
     // Folder creation runs strictly inside JARVIS STORAGE as a floating panel.
     fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', message || 'Creating JARVIS folders in Google Drive…');
+    // Give the browser one frame to paint the panel before the Drive calls.
+    await new Promise(r => setTimeout(r, 90));
     try {
       const st = await Drive.ensureStructure({
         force: true,
@@ -3303,6 +3410,7 @@ function init() {
       fm.driveRootId = st.root;
       fm.driveFolders = st.folders;
       fmSetPanel('preparing', 'JARVIS STORAGE READY', 'Drive folders created. Opening storage…');
+      await new Promise(r => setTimeout(r, 320));
     } finally {
       // Folder creation finishes in Drive even if the user left JARVIS STORAGE.
       fmClearPanel();
@@ -3326,8 +3434,12 @@ function init() {
     fm.drivePath = [];
     fm.driveFolderId = null;
     fm.driveFiles = [];
-    fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
+    fm.driveLoading = false;
+    // Open the storage view first, then set the panel so it is painted. Blocking
+    // the automatic reload here avoids two simultaneous Drive list requests.
+    fm.drivePreparing = true;
     openStorage('jarvis', true);
+    fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
     try {
       await prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…');
       await loadDriveFolder(null, true);
@@ -3349,13 +3461,16 @@ function init() {
       fm.drivePath = [];
       fm.driveFolderId = null;
       fm.driveFiles = [];
-      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
+      fm.driveLoading = false;
+      fm.drivePreparing = true;
       openStorage('jarvis', true);
+      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
       prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…').then(() => {
         return loadDriveFolder(null, true);
       }).catch(() => {});
     } else if (oauthReturn && Drive.configured()) {
       // Came back from OAuth page but token/return handling may still be in flight.
+      fm.drivePreparing = true;
       openStorage('jarvis', true);
       fmSetPanel('signing', 'COMPLETING SIGN IN', 'Checking Google Drive sign-in result…');
       setTimeout(async () => {
@@ -3473,6 +3588,22 @@ function init() {
 
   $('toolBody')?.addEventListener('click', async (e) => {
     const t = e.target;
+    // The ⋯ button lives inside a file row. Handle it before row navigation so
+    // tapping the options button never opens the folder/file by mistake.
+    const menuBtn = t.closest('[data-fm-menu]');
+    if (menuBtn) {
+      fm.menu = {
+        source: menuBtn.dataset.fmMenu,
+        id: menuBtn.dataset.fmId || '',
+        path: menuBtn.dataset.fmPath || menuBtn.dataset.fmId || '',
+        name: menuBtn.dataset.fmName || '',
+        dir: menuBtn.dataset.fmDir === '1',
+        mime: menuBtn.dataset.fmMime || '',
+        size: Number(menuBtn.dataset.fmSize || 0),
+      };
+      renderStorage();
+      return;
+    }
     if (t.closest('[data-fm-pick-root]')) { cancelDrivePanel(false); openStorage(); return; }
     const pick = t.closest('[data-fm-pick]');
     if (pick) { cancelDrivePanel(false); openStorage(pick.dataset.fmPick); return; }
@@ -3564,21 +3695,6 @@ function init() {
       if (target) { fm.drivePath = fm.drivePath.slice(0, idx + 1); loadDriveFolder(target.id); }
       return;
     }
-    const menuBtn = t.closest('[data-fm-menu]');
-    if (menuBtn) {
-      fm.menu = {
-        source: menuBtn.dataset.fmMenu,
-        id: menuBtn.dataset.fmId || '',
-        path: menuBtn.dataset.fmPath || menuBtn.dataset.fmId || '',
-        name: menuBtn.dataset.fmName || '',
-        dir: menuBtn.dataset.fmDir === '1',
-        mime: menuBtn.dataset.fmMime || '',
-        size: Number(menuBtn.dataset.fmSize || 0),
-      };
-      renderStorage();
-      return;
-    }
-
     const menuAct = t.closest('[data-fm-act]')?.dataset.fmAct;
     if (menuAct) {
       const m = fm.menu;
@@ -3595,8 +3711,15 @@ function init() {
           if (m.source === 'drive') {
             if (m.dir) { fm.drivePath = [...(fm.drivePath||[]), { id:m.id, name:m.name }]; loadDriveFolder(m.id, true); return; }
             const isText = /\.(txt|md|json|js|ts|html|css|xml|csv|log|py|java|kt|sh|yml|yaml|ini)$/i.test(m.name);
+            const isImg = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(m.name);
             if (isText) { const text = await Drive.download(m.id); fm.preview = { source:'drive', path:m.id, name:m.name, text }; renderStorage(); }
-            else { toast('Use DOWNLOAD for this file type.'); renderStorage(); }
+            else if (isImg) {
+              const bytes = await Drive.downloadBytes(m.id);
+              const type = /svg/i.test(m.name) ? 'image/svg+xml' : (m.mime || 'image/*');
+              fm.preview = { source:'drive', path:m.id, name:m.name, imageUrl: URL.createObjectURL(new Blob([bytes], { type })) };
+              renderStorage();
+            }
+            else { toast('Use Save to device for this file type.'); renderStorage(); }
             return;
           }
           if (m.source === 'jarvis') {
@@ -3608,16 +3731,27 @@ function init() {
             if (m.dir) { fm.mobilePath = m.path; saveFmLast(); renderStorage(); return; }
             const nat = nativeStorage();
             const isText = /\.(txt|md|json|js|ts|html|css|xml|csv|log|py|java|kt|sh|yml|yaml|ini)$/i.test(m.name);
+            const isImg = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(m.name);
             if (nat && isText && (m.size || 0) <= 524288) {
               const res = JSON.parse(nat.readTextFile(m.path));
               if (res.ok) { fm.preview = { source:'mobile', path:m.path, name:m.name, size:m.size, mime:m.mime, text:res.text }; renderStorage(); return; }
+            }
+            if (nat && isImg && (m.size || 0) <= 12 * 1024 * 1024) {
+              try {
+                const res = JSON.parse(nat.readFileBase64(m.path));
+                if (res.ok) {
+                  fm.preview = { source:'mobile', path:m.path, name:m.name, size:m.size, mime:m.mime,
+                    imageUrl: `data:${m.mime || 'image/*'};base64,${res.base64}` };
+                  renderStorage(); return;
+                }
+              } catch {}
             }
             fm.preview = { source:'mobile', path:m.path, name:m.name, size:m.size, mime:m.mime, text:null }; renderStorage(); return;
           }
         }
         if (menuAct === 'rename') {
-          const nn = prompt('New name:', m.name);
-          if (!nn || nn.trim() === m.name) return;
+          const nn = await fmPrompt('RENAME', 'Enter a new name for this item:', m.name);
+          if (!nn || !nn.trim() || nn.trim() === m.name) return;
           if (m.source === 'drive') await Drive.renameFile(m.id, nn.trim());
           else if (m.source === 'jarvis') { const res = Vault.rename(m.path, nn.trim()); if (!res.ok) throw new Error(res.error||'Rename failed'); }
           else { toast('Rename not supported here.'); return; }
@@ -3626,7 +3760,7 @@ function init() {
           return;
         }
         if (menuAct === 'delete') {
-          if (!confirm(`Delete "${m.name}"?`)) return;
+          if (!await fmConfirm('DELETE ITEM', `Delete "${m.name}"? This cannot be undone.`, true)) return;
           if (m.source === 'drive') await Drive.deleteFile(m.id);
           else if (m.source === 'jarvis') { const res = Vault.remove(m.path); if (!res.ok) throw new Error(res.error||'Delete failed'); }
           else { toast('Delete not supported here.'); return; }
@@ -3650,8 +3784,8 @@ function init() {
         }
         if (menuAct === 'move') {
           if (m.source === 'drive') {
-            const dest = prompt('Move to folder name inside current JARVIS STORAGE (example: Projects or Documents):', 'Projects');
-            if (!dest) return;
+            const dest = await fmPrompt('MOVE', 'Destination folder inside JARVIS STORAGE (Projects, Documents, Media, App Data…):', 'Projects');
+            if (!dest || !dest.trim()) return;
             const st = await Drive.ensureStructure();
             const targetId = st.folders[dest] || st.folders[dest.trim()] || null;
             if (!targetId) { toast('Folder not found. Use: Projects, Documents, Media, Models, App Data, Tools, Downloads.'); return; }
@@ -3659,8 +3793,8 @@ function init() {
             fm.menu=null; toast('Moved.'); await loadDriveFolder(fm.driveFolderId || null, true); return;
           }
           if (m.source === 'jarvis') {
-            const dest = prompt('Move to folder path:', '/projects');
-            if (!dest) return;
+            const dest = await fmPrompt('MOVE', 'Destination folder path:', '/projects');
+            if (!dest || !dest.trim()) return;
             const res = Vault.move(m.path, dest.trim());
             if (!res.ok) throw new Error(res.error||'Move failed');
             fm.menu=null; toast('Moved.'); renderStorage(); return;
@@ -3711,8 +3845,13 @@ function init() {
     const act = t.closest('[data-fm]')?.dataset.fm;
     if (!act) return;
 
+    if (act === 'sort') {
+      fm.sort = fm.sort === 'name' ? 'newest' : fm.sort === 'newest' ? 'size' : 'name';
+      renderStorage();
+      return;
+    }
     if (act === 'newfolder') {
-      const name = String(window.prompt('New folder name:') || '').trim();
+      const name = String(await fmPrompt('NEW FOLDER', 'Folder name in the current location:', '') || '').trim();
       if (!name) return;
       if (fm.root === 'jarvis' && Drive.connected()) {
         fmSetPanel('busy', 'CREATING FOLDER', `Creating folder "${name}" in Google Drive…`);
@@ -3741,9 +3880,9 @@ function init() {
       return;
     }
     if (act === 'newfile') {
-      const name = String(window.prompt('New file name (for example notes.txt):') || '').trim();
+      const name = String(await fmPrompt('NEW FILE', 'File name (for example notes.txt):', '') || '').trim();
       if (!name) return;
-      const text = String(window.prompt('File content (leave empty for a blank file):') || '');
+      const text = String(await fmPrompt('FILE CONTENT', 'Leave empty for a blank file:', '') || '');
       if (fm.root === 'jarvis' && Drive.connected()) {
         try { await Drive.upload(name, text, fm.driveFolderId || fm.driveRootId); await loadDriveFolder(fm.driveFolderId || null); toast('File created.'); }
         catch (err) { toast(err.message || 'Could not create file.'); }
@@ -3765,7 +3904,10 @@ function init() {
       toast('Vault exported as a JSON backup.');
       return;
     }
-    if (act === 'preview-close') { fm.preview = null; renderStorage(); return; }
+    if (act === 'preview-close') {
+      if (fm.preview?.imageUrl?.startsWith('blob:')) { try { URL.revokeObjectURL(fm.preview.imageUrl); } catch {} }
+      fm.preview = null; renderStorage(); return;
+    }
     if (act === 'preview-save') {
       if (!fm.preview) return;
       try {
@@ -4211,7 +4353,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-17-06';
+    const SW_BUILD = '2026-12-18-07';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4468,7 +4610,7 @@ function init() {
       if (act === 'enrollOwner') enrollVoiceProfile(0);
       else if (act === 'enrollFamily') enrollVoiceProfile(1);
       else if (act === 'clearVoices') {
-        if (window.confirm('Remove every enrolled voice profile?')) {
+        if (await fmConfirm('REMOVE VOICE PROFILES', 'Remove every enrolled voice profile?', true)) {
           Store.updateSettings({ voiceProfiles: [], ownerLock: false, ownerOutside: false });
           toast('Voice profiles removed.');
           renderSettings();
@@ -4480,7 +4622,7 @@ function init() {
 
   async function enrollVoiceProfile(rank) {
     const isOwner = rank === 0;
-    let name = isOwner ? 'Owner' : String(window.prompt('Name for this family voice:') || '').trim();
+    let name = isOwner ? 'Owner' : String(await fmPrompt('VOICE NAME', 'Name for this family voice:', '') || '').trim();
     if (!name) return;
     name = name.slice(0, 24);
     if (isChatBusy) { toast('Wait for the current reply to finish, then enrol.'); return; }
