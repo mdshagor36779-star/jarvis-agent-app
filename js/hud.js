@@ -6,7 +6,7 @@
  * - Live Telemetry (Clock, Battery, Network, Weather/Temp, CPU/RAM indicators, Terminal Log)
  */
 
-import { Store } from './store.js?v=2026-12-18-12';
+import { Store } from './store.js?v=2026-12-18-13';
 
 export const HUD = {
   initLayoutScaling() {

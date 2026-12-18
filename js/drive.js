@@ -999,6 +999,11 @@ export const Drive = {
     return res.json();
   },
 
+  async readText(id) {
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?alt=media`);
+    return await res.text();
+  },
+
   async info() {
     const res = await apiFetch(`${API}/about?fields=user(displayName,emailAddress),storageQuota(limit,usage,usageInDrive)`);
     return res.json();

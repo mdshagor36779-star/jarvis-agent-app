@@ -4,10 +4,10 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-18-12';
-import { Vault } from './vault.js?v=2026-12-18-12';
-import { Drive } from './drive.js?v=2026-12-18-12';
-import { ToolServer } from './tool-server.js?v=2026-12-18-12';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-18-13';
+import { Vault } from './vault.js?v=2026-12-18-13';
+import { Drive } from './drive.js?v=2026-12-18-13';
+import { ToolServer } from './tool-server.js?v=2026-12-18-13';
 
 // Tells the app to back the vault up to the account after a change.
 // Also mirrors to Google Drive (JARVIS STORAGE) when connected.
@@ -438,8 +438,37 @@ export async function executeTool(name, args = {}, hooks = {}) {
         const toolId = String(args.tool_id || '').trim();
         const file = String(args.file || '').trim().replace(/^\/+/, '');
         if (!toolId || !file) throw new Error('tool_id and file are required');
+        const installed = (ToolServer.getInstalled?.() || {})[toolId];
+        // Public raw fallback first for known public tool files (works without Drive auth and without ZIP extraction).
+        const rawBase = 'https://raw.githubusercontent.com/mdshagor36779-star/jarvis-tools-server/main/tools/' + encodeURIComponent(toolId) + '/';
+        const rawName = (file === 'manifest.json' || file === 'skill-index.json' || file === 'router-skill.md' || file === 'skills-bundle.json')
+          ? file
+          : (file.endsWith('.md') ? file : '');
+        if (rawName) {
+          try {
+            const res = await fetch(rawBase + rawName.split('/').map(encodeURIComponent).join('/'), { cache: 'no-store' });
+            if (res.ok) {
+              const text = await res.text();
+              result = { tool_id: toolId, file: rawName, source: 'public_raw', text: String(text || '').slice(0, 120000) };
+              break;
+            }
+          } catch {}
+        }
         if (!Drive.connected()) throw new Error('Google Drive is not connected. Connect JARVIS STORAGE first.');
         const folder = await Drive.ensureSubfolder(`Tools/${toolId}`);
+        // If asking for a specific SKILL.md, try bundle json in Drive/root raw.
+        if (file.toLowerCase().endsWith('skill.md')) {
+          try {
+            const items0 = await Drive.list(folder.id, { force: false });
+            const bundle = (items0 || []).find(x => !x.dir && x.name.toLowerCase() === 'skills-bundle.json');
+            if (bundle) {
+              const btxt = await Drive.readText(bundle.id);
+              const bj = JSON.parse(btxt || '{}');
+              const key = Object.keys(bj.files || {}).find(k => k.toLowerCase() === file.toLowerCase() || k.toLowerCase().endsWith('/' + file.toLowerCase()) || k.toLowerCase().endsWith(file.toLowerCase()));
+              if (key) { result = { tool_id: toolId, file: key, source: 'drive_bundle', text: String(bj.files[key] || '').slice(0, 120000) }; break; }
+            }
+          } catch {}
+        }
         // support nested path by walking segments
         let current = folder;
         const parts = file.split('/').filter(Boolean);
@@ -454,15 +483,14 @@ export async function executeTool(name, args = {}, hooks = {}) {
         const items = await Drive.list(current.id, { force: false });
         const found = (items || []).find(x => !x.dir && x.name.toLowerCase() === leaf.toLowerCase());
         if (!found) {
-          // try alternate common names
           const alt = (items || []).find(x => !x.dir && x.name.toLowerCase().includes(leaf.toLowerCase()));
           if (!alt) throw new Error(`File not found: ${file}. Available: ${(items||[]).filter(x=>!x.dir).slice(0,30).map(x=>x.name).join(', ')}`);
           const text = await Drive.readText(alt.id);
-          result = { tool_id: toolId, file: alt.name, text: String(text || '').slice(0, 120000) };
+          result = { tool_id: toolId, file: alt.name, source: 'drive', text: String(text || '').slice(0, 120000) };
           break;
         }
         const text = await Drive.readText(found.id);
-        result = { tool_id: toolId, file: found.name, path: `JARVIS STORAGE/Tools/${toolId}/${file}`, text: String(text || '').slice(0, 120000) };
+        result = { tool_id: toolId, file: found.name, source: 'drive', path: `JARVIS STORAGE/Tools/${toolId}/${file}`, text: String(text || '').slice(0, 120000) };
         break;
       }
 

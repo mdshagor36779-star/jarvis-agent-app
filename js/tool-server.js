@@ -4,8 +4,8 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-18-12';
-import { Drive } from './drive.js?v=2026-12-18-12';
+import { Store } from './store.js?v=2026-12-18-13';
+import { Drive } from './drive.js?v=2026-12-18-13';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
@@ -261,10 +261,8 @@ export const ToolServer = {
     };
 
     try {
-      bump('Checking Google Drive…');
-      const folder = await Drive.ensureSubfolder(`Tools/${tool.id}`);
-
-      // download & upload each file
+      // Download all files first (no Drive folder/files created before real download succeeds).
+      const downloaded = [];
       for (const file of files) {
         const fname = String(file.name || file.path?.split('/').pop() || 'file.bin');
         bump(`Downloading ${fname}…`, 0);
@@ -272,11 +270,22 @@ export const ToolServer = {
           const frac = total ? Math.min(1, received / total) : 0.2;
           bump(`Downloading ${fname} (${fmtSize(received)}${total ? ` / ${fmtSize(total)}` : ''})`, frac * 0.75);
         });
-        bump(`Saving ${fname} to Drive…`, 0.8);
+        downloaded.push({ file, fname, dl });
+        doneFiles += 1;
+        bump(`Downloaded ${fname}`, 0);
+      }
+
+      bump('Checking Google Drive…', 0);
+      const folder = await Drive.ensureSubfolder(`Tools/${tool.id}`);
+
+      // Upload downloaded files
+      let uploadCount = 0;
+      for (const item of downloaded) {
+        const { fname, dl, file } = item;
+        bump(`Saving ${fname} to Drive…`, (uploadCount / Math.max(1, downloaded.length)) * 0.2);
         const uploadedFile = await Drive.uploadBinary(fname, dl.bytes, dl.mimeType || file.mimeType || 'application/octet-stream', folder.id);
         uploaded.push({ name: fname, fileId: uploadedFile?.id || null, size: dl.bytes.byteLength, source: dl.source });
-        doneFiles += 1;
-        bump(`Saved ${fname}`, 0);
+        uploadCount += 1;
       }
 
       // save manifest

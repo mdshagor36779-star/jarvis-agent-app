@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-18-12';
-import { AudioEngine } from './audio.js?v=2026-12-18-12';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-18-12';
-import { LiveTts } from './live-tts.js?v=2026-12-18-12';
+} from './store.js?v=2026-12-18-13';
+import { AudioEngine } from './audio.js?v=2026-12-18-13';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-18-13';
+import { LiveTts } from './live-tts.js?v=2026-12-18-13';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-18-12';
-import { HUD } from './hud.js?v=2026-12-18-12';
-import { Auth } from './auth.js?v=2026-12-18-12';
-import { VoiceID } from './voice-id.js?v=2026-12-18-12';
-import { Vault, formatBytes } from './vault.js?v=2026-12-18-12';
-import { Drive } from './drive.js?v=2026-12-18-12';
-import { ToolServer } from './tool-server.js?v=2026-12-18-12';
+} from './gemini-engine.js?v=2026-12-18-13';
+import { HUD } from './hud.js?v=2026-12-18-13';
+import { Auth } from './auth.js?v=2026-12-18-13';
+import { VoiceID } from './voice-id.js?v=2026-12-18-13';
+import { Vault, formatBytes } from './vault.js?v=2026-12-18-13';
+import { Drive } from './drive.js?v=2026-12-18-13';
+import { ToolServer } from './tool-server.js?v=2026-12-18-13';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2657,18 +2657,17 @@ function init() {
 
   const renderToolsPanel = () => {
     openTool('TOOLS', ToolServer.renderHtml());
-    ToolServer.bind($('toolBody'), renderToolsPanel, toast);
+    ToolServer.bind($('toolBody'), () => { if ($('toolTitle')?.textContent === 'TOOLS') renderToolsPanel(); }, toast);
   };
 
   $('btnTopTools')?.addEventListener('click', () => {
     renderToolsPanel();
-    if (Store.getSettings().ghToolToken) {
-      ToolServer.syncRegistry().then(() => {
-        if ($('toolSheet') && !$('toolSheet').hidden && $('toolTitle')?.textContent === 'TOOLS') {
-          renderToolsPanel();
-        }
-      }).catch(() => {});
-    }
+    // Always sync public catalog (no token required). This makes newly released tools appear without app update.
+    ToolServer.syncRegistry().then(() => {
+      if ($('toolSheet') && !$('toolSheet').hidden && $('toolTitle')?.textContent === 'TOOLS') {
+        renderToolsPanel();
+      }
+    }).catch(() => {});
   });
 
   // ---------- STORAGE (file manager) ----------
@@ -3220,7 +3219,10 @@ function init() {
     } finally { fm.driveLoading = false; renderStorage(); }
   };
 
-  const openStorage = (root, preservePath = false) => {
+  const openStorage = async (root, preservePath = false) => {
+    if (root === 'jarvis' && !preservePath && !Drive.connected() && Drive.configured()) {
+      try { await Drive.trySilentConnect(); } catch {}
+    }
     if (!root) {
       fm.preview = null;
       fm.root = '';
@@ -3321,9 +3323,23 @@ function init() {
         localStorage.setItem('jarvis_open_storage_after_auth', String(Date.now()));
         $('driveConnect').hidden = true;
         openStorage('jarvis', true);
+        if (Drive.connected()) {
+          try { localStorage.removeItem('jarvis_open_storage_after_auth'); } catch {}
+          fmSetPanel('preparing', 'OPENING STORAGE', 'Loading your Drive folders…');
+          await prepareDriveStorage('Loading JARVIS storage…');
+          await loadDriveFolder(null, true);
+          return;
+        }
         fmSetPanel('signing', 'SIGNING IN WITH GOOGLE', 'Opening secure Google sign-in. Return here after login to connect storage.');
-        await Drive.connect();
+        const r = await Drive.connect();
+        if (r && (r.already || Drive.connected())) {
+          try { localStorage.removeItem('jarvis_open_storage_after_auth'); } catch {}
+          fmSetPanel('preparing', 'OPENING STORAGE', 'Loading your Drive folders…');
+          await prepareDriveStorage('Loading JARVIS storage…');
+          await loadDriveFolder(null, true);
+        }
       } catch (err) {
+        try { localStorage.removeItem('jarvis_open_storage_after_auth'); } catch {}
         fmSetPanel('failed', 'SIGN IN FAILED', err?.message || 'Could not open Google sign-in.');
       }
       return;
@@ -3397,16 +3413,17 @@ function init() {
 
   async function prepareDriveStorage(message) {
     // Folder creation runs strictly inside JARVIS STORAGE as a floating panel.
-    fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', message || 'Creating JARVIS folders in Google Drive…');
+    // Already-created folders are reused, so reopening storage stays fast.
+    fmSetPanel('preparing', 'OPENING STORAGE', message || 'Loading JARVIS folders…');
     // Give the browser one frame to paint the panel before the Drive calls.
     await new Promise(r => setTimeout(r, 90));
     try {
       const st = await Drive.ensureStructure({
-        force: true,
+        force: false,
         onProgress: ({ done, total, name }) => {
           const d = Number(done || 0);
           const tCount = Number(total || 0);
-          fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', `Creating Drive folders (${d}/${tCount}): ${name || ''}`);
+          fmSetPanel('preparing', 'OPENING STORAGE', `Preparing Drive folders (${d}/${tCount}): ${name || ''}`);
         }
       });
       fm.driveRootId = st.root;
@@ -4355,7 +4372,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-18-12';
+    const SW_BUILD = '2026-12-18-13';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

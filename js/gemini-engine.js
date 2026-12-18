@@ -7,10 +7,10 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-12';
-import { AudioEngine } from './audio.js?v=2026-12-18-12';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-18-12';
-import { ToolServer } from './tool-server.js?v=2026-12-18-12';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-13';
+import { AudioEngine } from './audio.js?v=2026-12-18-13';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-18-13';
+import { ToolServer } from './tool-server.js?v=2026-12-18-13';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
