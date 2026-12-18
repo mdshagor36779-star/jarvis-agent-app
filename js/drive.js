@@ -660,7 +660,11 @@ export const Drive = {
   async connect({ silent = false } = {}) {
     const clientId = this.clientId();
     if (!clientId) throw new Error('Google Drive is not configured.');
-    if (currentToken()) return true;
+    if (currentToken()) {
+      const payload = { ok: true, already: true, silent: !!silent };
+      setTimeout(() => { try { oauthListeners.forEach(fn => { try { fn(payload); } catch {} }); } catch {} }, 0);
+      return payload;
+    }
 
     const apk = isApkRuntime();
     const prefix = silent ? (apk ? 'apk_silent_' : 'web_silent_') : (apk ? 'apk_' : 'web_');

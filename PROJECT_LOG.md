@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-18-11` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-18-12` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,14 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-18 — `2026-12-18-12` (Game Build Skill store/install/Drive reliability fix)
+- **Tool renamed/published**: Public tool server updated from `fast-game-tool` to `Game Build Skill` (`id: game-build-skill`, v1.0.0). Catalog includes icon, manifest, skill-index (83 skills), raw fallback URLs, and release asset `game-build-skill-1.0.0.zip`.
+- **Real install flow**: TOOLS install now downloads/verifies files, shows progress, saves to `JARVIS STORAGE/Tools/<tool-id>/` (manifest + skill-index + tool files), writes installed index only on success. Failed installs are marked incomplete/retry (no fake installed state). Release-asset download falls back to raw GitHub file for reliability.
+- **No app update needed for future tools**: app keeps syncing public `registry.json` on TOOLS open; each tool is separate catalog entry/folder/asset, so newly published tools appear/install without rebuilding app.
+- **Skill use path**: installed tool skills are indexed locally and exposed to Gemini via system prompt + new tools (`list_installed_tools`, `read_tool_skill`) so JARVIS can load installed skill files from Drive and apply them on demand.
+- **Drive sign-in stuck fix**: if Drive is already connected, connect flow returns success immediately and storage UI opens (no stuck “SIGNING IN” panel). OAuth return handling remains for real browser sign-in.
+- **Repo/release**: jarvis-tools-server pushed (`fac0c08`) and release `game-build-skill-1.0.0` published with zip asset. JARVIS app build stamp bumped to `2026-12-18-12`; APK rebuilt and newest placed in `/sdcard/Download`.
 
 ### 2026-12-18 — `2026-12-18-11` (FAST GAME TOOL public release in JARVIS Tool Server)
 - User requested: release the "fast game tool" as a public tool in the JARVIS tool server. Source provided: `https://github.com/gamedev-skills/awesome-gamedev-agent-skills.git` (public, Apache-2.0, 82 SKILL.md files, router + game-loop + 10 engines).

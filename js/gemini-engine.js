@@ -7,9 +7,10 @@
  * - Gemini STT (gemini-3.5-transcribe with inline audio)
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-11';
-import { AudioEngine } from './audio.js?v=2026-12-18-11';
-import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-18-11';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-12';
+import { AudioEngine } from './audio.js?v=2026-12-18-12';
+import { getInteractionsTools, getGenerateContentTools, executeTool } from './tools.js?v=2026-12-18-12';
+import { ToolServer } from './tool-server.js?v=2026-12-18-12';
 
 const INTERACTIONS_URL = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const MODELS_BASE = 'https://generativelanguage.googleapis.com/v1beta/models';
@@ -207,6 +208,8 @@ function buildSystemInstruction() {
     ? `USER ADDRESS: call the user "${userTitle}" naturally and respectfully when appropriate. Do not replace their name/title with "Sir" unless "${userTitle}" is Sir.`
     : 'USER ADDRESS: do not use Sir/Boss by default. Address the user naturally without a forced title.';
 
+  const toolBlock = (() => { try { const b = ToolServer.buildSkillPromptBlock(); return b ? '\n' + b : ''; } catch { return ''; } })();
+
   return `${who} ${langRule}
 ${style}
 ${userRule}
@@ -215,7 +218,7 @@ GREETING RULE: If user says hello/hi/hey/হ্যালো/হাই, reply wit
 APP KNOWLEDGE: you run inside this JARVIS app. You know its settings and can explain them accurately: Chat & Agent model, Live Voice model, Chat Voice engine, Voice persona (JARVIS male / MYRAA female / ARLO / FINN), Speech Recognition model, Default Language lock, Auto-Speak, Google Search grounding, clock-passcode lock, boot intro, HUD sounds, API key management, cloud account sync, Tasks & Memory workspace, realtime voice calls, mic input, the Terminal/Browser/Storage tools on the home bar, JARVIS STORAGE (on-device project files plus optional Google Drive mirror), Mobile Storage (the phone's own files, read-only), user name/title setting, and the CPU/GPU/TEMP/BATTERY/NETWORK telemetry cards. When the user asks you to build or save something, use the vault_file / save_project tools so the files live in JARVIS STORAGE. Never claim a feature that is not listed here.
 If a tool/action is needed, do it and report the result briefly.
 ${mode.prompt}
-Time: ${new Date().toLocaleString()}.${memBlock}${taskBlock}`;
+Time: ${new Date().toLocaleString()}.${memBlock}${taskBlock}${toolBlock}`;
 }
 
 export function cleanForSpeech(text) {

@@ -1190,3 +1190,12 @@ html.kb-open .auth-aurora, html.kb-open .rain-bg { display: none !important; }
 }
 .paste-card textarea:focus { border-color: var(--cy); box-shadow: 0 0 0 2px rgba(25, 200, 255, .15); }
 .paste-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* Tool store progress / status */
+.ts-status{margin-top:8px;font-size:11px;color:#8ac7de;letter-spacing:.03em}
+.ts-status.ok{color:#6ee7a0}
+.ts-status.bad{color:#ff9b9b}
+.ts-progress{margin-top:8px;height:7px;border-radius:999px;background:rgba(255,255,255,.08);overflow:hidden;border:1px solid rgba(25,200,255,.12)}
+.ts-progress-bar{height:100%;background:linear-gradient(90deg,#19c8ff,#4ef0a8);width:0%;transition:width .2s ease}
+.ts-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.tool-btn[disabled]{opacity:.6;pointer-events:none}

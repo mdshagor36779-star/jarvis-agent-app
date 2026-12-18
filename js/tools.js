@@ -4,9 +4,10 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-18-11';
-import { Vault } from './vault.js?v=2026-12-18-11';
-import { Drive } from './drive.js?v=2026-12-18-11';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-18-12';
+import { Vault } from './vault.js?v=2026-12-18-12';
+import { Drive } from './drive.js?v=2026-12-18-12';
+import { ToolServer } from './tool-server.js?v=2026-12-18-12';
 
 // Tells the app to back the vault up to the account after a change.
 // Also mirrors to Google Drive (JARVIS STORAGE) when connected.
@@ -157,6 +158,23 @@ const TOOL_SPECS = [
         }
       },
       required: ['name', 'files']
+    }
+  },
+  {
+    name: 'list_installed_tools',
+    description: 'List tools/skill packs installed in JARVIS (from Tool Store). Use to see available skills before using them.',
+    parameters: { type: 'object', properties: {} }
+  },
+  {
+    name: 'read_tool_skill',
+    description: 'Read a file from an installed JARVIS tool/skill pack in Google Drive (JARVIS STORAGE/Tools/<tool_id>/...). Use this to load manifest.json, skill-index.json, router-skill.md or a specific SKILL.md before applying a skill.',
+    parameters: {
+      type: 'object',
+      properties: {
+        tool_id: { type: 'string', description: 'Installed tool id, e.g. game-build-skill.' },
+        file: { type: 'string', description: 'File name or path inside the tool folder, e.g. manifest.json, router-skill.md, skills/godot/SKILL.md.' }
+      },
+      required: ['tool_id', 'file']
     }
   },
   {
@@ -401,6 +419,50 @@ export async function executeTool(name, args = {}, hooks = {}) {
         if (!AGENT_MODES[mode]) throw new Error('Unknown mode: ' + mode);
         Store.updateSettings({ agentMode: mode });
         result = { activeMode: mode, label: AGENT_MODES[mode].label };
+        break;
+      }
+
+      case 'list_installed_tools': {
+        const installed = Object.values(ToolServer.getInstalled?.() || {}).map(t => ({
+          id: t.id, name: t.name, version: t.version, status: t.status,
+          skillCount: t.skillCount || (t.skills || []).length,
+          driveFolderPath: t.driveFolderPath,
+          entry: t.entry || 'manifest.json',
+          skills: (Array.isArray(t.skills) ? t.skills : []).slice(0, 200).map(s => typeof s === 'string' ? s : ({ name: s.name, description: s.description || '' })),
+        }));
+        result = { installed };
+        break;
+      }
+
+      case 'read_tool_skill': {
+        const toolId = String(args.tool_id || '').trim();
+        const file = String(args.file || '').trim().replace(/^\/+/, '');
+        if (!toolId || !file) throw new Error('tool_id and file are required');
+        if (!Drive.connected()) throw new Error('Google Drive is not connected. Connect JARVIS STORAGE first.');
+        const folder = await Drive.ensureSubfolder(`Tools/${toolId}`);
+        // support nested path by walking segments
+        let current = folder;
+        const parts = file.split('/').filter(Boolean);
+        for (let i = 0; i < parts.length - 1; i++) {
+          const seg = parts[i];
+          const list = await Drive.list(current.id, { force: false });
+          const next = (list || []).find(x => x.dir && x.name.toLowerCase() === seg.toLowerCase());
+          if (!next) throw new Error(`Folder not found: ${parts.slice(0, i + 1).join('/')}`);
+          current = { id: next.id };
+        }
+        const leaf = parts[parts.length - 1];
+        const items = await Drive.list(current.id, { force: false });
+        const found = (items || []).find(x => !x.dir && x.name.toLowerCase() === leaf.toLowerCase());
+        if (!found) {
+          // try alternate common names
+          const alt = (items || []).find(x => !x.dir && x.name.toLowerCase().includes(leaf.toLowerCase()));
+          if (!alt) throw new Error(`File not found: ${file}. Available: ${(items||[]).filter(x=>!x.dir).slice(0,30).map(x=>x.name).join(', ')}`);
+          const text = await Drive.readText(alt.id);
+          result = { tool_id: toolId, file: alt.name, text: String(text || '').slice(0, 120000) };
+          break;
+        }
+        const text = await Drive.readText(found.id);
+        result = { tool_id: toolId, file: found.name, path: `JARVIS STORAGE/Tools/${toolId}/${file}`, text: String(text || '').slice(0, 120000) };
         break;
       }
 

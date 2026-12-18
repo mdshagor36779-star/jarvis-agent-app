@@ -1,23 +1,21 @@
 /**
- * JARVIS Public GitHub Tool Server Client & 3-Slot Tool Manager UI.
- * Slots:
- *   1. TOOLS      - Latest tools published to the public GitHub repo
- *   2. DOWNLOADED - Tools saved onto Google Drive (JARVIS STORAGE/Tools/<id>/)
- *   3. SKILLS     - AI skills provided by the downloaded tools
+ * JARVIS Public Tool Server Client & Tool Store UI.
+ * - TOOLS: public catalog from GitHub (no app update needed)
+ * - DOWNLOADED: tools actually saved in Google Drive
+ * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-15-15';
-import { Drive } from './drive.js?v=2026-12-15-15';
+import { Store } from './store.js?v=2026-12-18-12';
+import { Drive } from './drive.js?v=2026-12-18-12';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
-const CACHE_KEY = 'jarvis_tool_server_cache_v1';
-const INSTALLED_KEY = 'jarvis_tool_server_installed_v1';
+const CACHE_KEY = 'jarvis_tool_server_cache_v2';
+const INSTALLED_KEY = 'jarvis_tool_server_installed_v2';
+const LEGACY_CACHE = 'jarvis_tool_server_cache_v1';
+const LEGACY_INSTALLED = 'jarvis_tool_server_installed_v1';
 
 function esc(s) {
-  return String(s ?? '').replace(/[&<>"']/g, c => ({
-    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-  }[c]));
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
-
 function fmtSize(bytes) {
   const n = Number(bytes) || 0;
   if (n < 1024) return `${n} B`;
@@ -25,265 +23,416 @@ function fmtSize(bytes) {
   if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
+function readJson(k, fallback) { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? fallback; } catch { return fallback; } }
+function nowIso() { return new Date().toISOString(); }
 
-function readJson(k, fallback) {
-  try { return JSON.parse(localStorage.getItem(k) || 'null') ?? fallback; } catch { return fallback; }
+function normalizeTool(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const id = String(raw.id || '').trim();
+  if (!id) return null;
+  const files = Array.isArray(raw.files) ? raw.files.filter(f => f && (f.path || f.rawUrl || f.releaseAssetUrl)) : [];
+  const skills = Array.isArray(raw.skills) ? raw.skills.map(s => {
+    if (typeof s === 'string') return { name: s, description: '' };
+    return { name: String(s?.name || '').trim(), description: String(s?.description || '').trim() };
+  }).filter(s => s.name) : [];
+  return {
+    id,
+    name: String(raw.name || id).trim(),
+    version: String(raw.version || '1.0.0').trim(),
+    description: String(raw.description || '').trim(),
+    logo: String(raw.logo || '').trim(),
+    sizeBytes: Number(raw.sizeBytes) || files.reduce((a, f) => a + (Number(f.sizeBytes) || 0), 0),
+    storageTarget: String(raw.storageTarget || 'google_drive'),
+    entry: String(raw.entry || '').trim(),
+    files,
+    aiDeclaration: raw.aiDeclaration && typeof raw.aiDeclaration === 'object' ? raw.aiDeclaration : null,
+    skills,
+    skillIndex: raw.skillIndex || null,
+    category: String(raw.category || '').trim(),
+    tags: Array.isArray(raw.tags) ? raw.tags : [],
+    install: raw.install || {},
+    publishedAt: raw.publishedAt || null,
+    updatedAt: raw.updatedAt || null,
+    source: raw.source || null,
+  };
+}
+
+function normalizeRegistry(data) {
+  const tools = Array.isArray(data?.tools) ? data.tools.map(normalizeTool).filter(Boolean) : [];
+  return {
+    server: String(data?.server || 'JARVIS PUBLIC TOOL SERVER'),
+    owner: String(data?.owner || ''),
+    repo: String(data?.repo || DEFAULT_REPO),
+    visibility: String(data?.visibility || 'public'),
+    storageTarget: String(data?.storageTarget || 'google_drive'),
+    storageFolder: String(data?.storageFolder || 'JARVIS STORAGE/Tools'),
+    version: String(data?.version || '1.0.0'),
+    updatedAt: data?.updatedAt || nowIso(),
+    tools,
+  };
 }
 
 const state = {
-  slot: 'tools', // 'tools' | 'downloaded' | 'skills'
+  slot: 'tools',
   loading: false,
   error: '',
   statusNote: '',
+  registry: readJson(CACHE_KEY, readJson(LEGACY_CACHE, null)),
+  installed: migrateInstalled(readJson(INSTALLED_KEY, readJson(LEGACY_INSTALLED, {}))),
   showConfig: false,
-  registry: readJson(CACHE_KEY, null),
-  installed: readJson(INSTALLED_KEY, {}),
-  downloadingId: '',
+  activeDownloadId: null,
+  progress: null, // {id,name,pct,text}
 };
 
-function cfg() {
-  const s = Store.getSettings();
-  return {
-    repo: (s.ghToolRepo || DEFAULT_REPO).trim() || DEFAULT_REPO,
-    token: (s.ghToolToken || '').trim(),
-  };
-}
-
-function saveInstalled() {
-  try { localStorage.setItem(INSTALLED_KEY, JSON.stringify(state.installed)); } catch {}
-}
-
-async function fetchRepoFile(path, asBytes = false) {
-  const { repo, token } = cfg();
-  const cleanPath = String(path || '').replace(/^\/+/, '');
-  const url = `https://api.github.com/repos/${repo}/contents/${cleanPath}?t=${Date.now()}`;
-  const headers = {
-    Accept: 'application/vnd.github.raw+json',
-    'X-GitHub-Api-Version': '2022-11-28',
-  };
-  // Public tool server works without any token. A token is optional and only
-  // raises GitHub's unauthenticated rate limit.
-  if (token) headers.Authorization = `Bearer ${token}`;
-  const res = await fetch(url, { headers });
-  if (res.status === 401 || res.status === 403 || res.status === 404) {
-    throw new Error(`Tool server access error (HTTP ${res.status}). Check the repo and optional Token.`);
+function migrateInstalled(map) {
+  const out = (map && typeof map === 'object') ? { ...map } : {};
+  // migrate old fast-game-tool record to game-build-skill naming but keep as incomplete unless real files were verified
+  if (out['fast-game-tool'] && !out['game-build-skill']) {
+    const old = out['fast-game-tool'];
+    out['game-build-skill'] = {
+      ...old,
+      id: 'game-build-skill',
+      name: old.name === 'FAST GAME TOOL' ? 'Game Build Skill' : old.name,
+      migratedFrom: 'fast-game-tool',
+      status: old.status || 'needs_reinstall',
+    };
   }
-  if (!res.ok) throw new Error(`Server error (HTTP ${res.status})`);
-  if (asBytes) return new Uint8Array(await res.arrayBuffer());
-  return res.text();
-}
-
-function extractSkills(installedMap) {
-  const out = [];
-  Object.values(installedMap || {}).forEach(tool => {
-    const list = Array.isArray(tool.skills) ? tool.skills
-      : (tool.aiDeclaration ? [{ name: tool.aiDeclaration.name || tool.id, description: tool.aiDeclaration.description || tool.description || '' }] : []);
-    list.forEach(sk => {
-      out.push({
-        toolId: tool.id,
-        toolName: tool.name || tool.id,
-        name: sk.name || tool.id,
-        description: sk.description || tool.description || 'Downloaded AI capability',
-      });
-    });
-  });
+  // drop old key to avoid duplicate card
+  if (out['fast-game-tool']) delete out['fast-game-tool'];
   return out;
 }
 
-export const ToolServer = {
-  repoUrl() {
-    return `https://github.com/${cfg().repo}`;
-  },
+function persistRegistry() { try { localStorage.setItem(CACHE_KEY, JSON.stringify(state.registry)); } catch {} }
+function persistInstalled() { try { localStorage.setItem(INSTALLED_KEY, JSON.stringify(state.installed)); } catch {} }
 
-  getInstalledSkills() {
-    return extractSkills(state.installed);
-  },
+function getCfg() {
+  const s = Store.getSettings();
+  return { repo: (s.ghToolRepo || DEFAULT_REPO).trim() || DEFAULT_REPO, token: (s.ghToolToken || '').trim() };
+}
+
+function githubHeaders(token, extra = {}) {
+  const h = { 'Accept': 'application/vnd.github+json', ...extra };
+  if (token) h['Authorization'] = `Bearer ${token}`;
+  return h;
+}
+function rawUrl(repo, path) { return `https://raw.githubusercontent.com/${repo}/main/${String(path || '').replace(/^\/+/, '')}`; }
+function sameGitHubRepoHost(url, repo) {
+  try {
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
+    const repoOwner = String(repo || '').split('/')[0].toLowerCase();
+    if (host === 'github.com' || host === 'api.github.com' || host === 'raw.githubusercontent.com' || host === 'objects.githubusercontent.com') return true;
+    if (host.endsWith('.githubusercontent.com') && repoOwner && u.pathname.toLowerCase().includes(`/${repoOwner}/`)) return true;
+    return false;
+  } catch { return false; }
+}
+
+async function fetchJson(url, { token = '', timeoutMs = 15000 } = {}) {
+  const ctrl = new AbortController();
+  const tm = setTimeout(() => ctrl.abort(new Error('timeout')), timeoutMs);
+  try {
+    const res = await fetch(url, { headers: githubHeaders(token), signal: ctrl.signal, cache: 'no-store' });
+    if (!res.ok) {
+      const txt = await res.text().catch(() => '');
+      throw new Error(`HTTP ${res.status}${txt ? `: ${txt.slice(0, 140)}` : ''}`);
+    }
+    return await res.json();
+  } finally { clearTimeout(tm); }
+}
+
+async function fetchBufferWithFallback(file, repo, token, onProgress) {
+  const sources = [];
+  const rel = rawUrl(repo, file.path || file.name);
+  // raw.githubusercontent is CORS-friendly for public repo; prefer it first for reliability in WebView/APK.
+  sources.push({ url: rel, useToken: false, kind: 'raw' });
+  if (file.releaseAssetUrl) sources.push({ url: file.releaseAssetUrl, useToken: sameGitHubRepoHost(file.releaseAssetUrl, repo), kind: 'release' });
+  if (file.rawUrl && file.rawUrl !== rel) sources.push({ url: file.rawUrl, useToken: false, kind: 'raw' });
+  if (file.downloadUrl) sources.push({ url: file.downloadUrl, useToken: sameGitHubRepoHost(file.downloadUrl, repo), kind: 'api' });
+
+  let lastErr = null;
+  for (const src of sources) {
+    try {
+      const headers = {};
+      if (src.useToken && token) headers['Authorization'] = `Bearer ${token}`;
+      if (src.kind === 'api') headers['Accept'] = 'application/octet-stream';
+      const res = await fetch(src.url, { headers, cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const total = Number(res.headers.get('content-length') || file.sizeBytes || 0) || 0;
+      if (!res.body || !res.body.getReader) {
+        const buf = await res.arrayBuffer();
+        onProgress?.(buf.byteLength, total || buf.byteLength);
+        return { bytes: new Uint8Array(buf), mimeType: file.mimeType || res.headers.get('content-type') || 'application/octet-stream', source: src.kind };
+      }
+      const reader = res.body.getReader();
+      const chunks = [];
+      let received = 0;
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (value) { chunks.push(value); received += value.byteLength; onProgress?.(received, total); }
+      }
+      const out = new Uint8Array(received);
+      let off = 0;
+      for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+      if (!out.byteLength) throw new Error('empty file');
+      return { bytes: out, mimeType: file.mimeType || res.headers.get('content-type') || 'application/octet-stream', source: src.kind };
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr || new Error('Download failed');
+}
+
+function getInstalledList() { return Object.values(state.installed || {}).sort((a, b) => String(b.installedAt || '').localeCompare(String(a.installedAt || ''))); }
+function getInstalledSkills() {
+  const out = [];
+  for (const t of getInstalledList()) {
+    if (t.status !== 'installed') continue;
+    const skills = Array.isArray(t.skills) ? t.skills : [];
+    for (const s of skills) out.push({ toolId: t.id, toolName: t.name, name: s.name || s, description: s.description || `Skill from ${t.name}` });
+  }
+  return out;
+}
+
+function buildSkillPromptBlock() {
+  const installed = getInstalledList().filter(t => t.status === 'installed');
+  if (!installed.length) return '';
+  const lines = [];
+  for (const t of installed) {
+    const skills = (Array.isArray(t.skills) ? t.skills : []).slice(0, 120);
+    const names = skills.map(s => (typeof s === 'string' ? s : s.name)).filter(Boolean);
+    lines.push(`- ${t.name} (id:${t.id}, v${t.version || '1.0.0'}, ${names.length} skills) entry:${t.entry || 'manifest.json'} storage:${t.driveFolderPath || `JARVIS STORAGE/Tools/${t.id}`}`);
+    if (names.length) lines.push(`  skills: ${names.slice(0, 40).join(', ')}${names.length > 40 ? ` ...(+${names.length - 40})` : ''}`);
+  }
+  return [
+    'INSTALLED JARVIS TOOL PACKS (available now; no app update needed):',
+    ...lines,
+    'When user asks to use an installed tool/skill: first call read_project_file or google_drive_list/google_drive_download for the relevant file in JARVIS STORAGE/Tools/<tool-id>/ (start with manifest.json, skill-index.json, router-skill.md, then the specific SKILL.md). Apply the skill instructions to the user request. Do not claim a skill is unavailable if its tool is installed.',
+  ].join('\n');
+}
+
+export const ToolServer = {
+  getState() { return state; },
+  getInstalled() { return { ...state.installed }; },
+  getInstalledSkills,
+  buildSkillPromptBlock,
 
   async syncRegistry() {
-    // The catalog is public: sync it on every app open even with no token.
-    state.loading = true;
-    state.error = '';
+    const { repo, token } = getCfg();
+    state.loading = true; state.error = ''; state.statusNote = '';
     try {
-      const txt = await fetchRepoFile('registry.json', false);
-      const data = JSON.parse(txt);
-      state.registry = data;
-      try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
-      const count = Array.isArray(data.tools) ? data.tools.length : 0;
-      state.statusNote = count ? `Public catalog synced · ${count} tool(s)` : 'Server connected · 0 tools published yet';
-      return data;
-    } catch (e) {
-      state.error = e?.message || 'Could not reach tool server.';
-      state.statusNote = '';
+      const url = `${rawUrl(repo, 'registry.json')}?t=${Date.now()}`;
+      const data = await fetchJson(url, { token, timeoutMs: 15000 });
+      state.registry = normalizeRegistry(data);
+      state.registry.repo = repo;
+      persistRegistry();
+      state.statusNote = `Catalog synced (${state.registry.tools.length} tool${state.registry.tools.length === 1 ? '' : 's'})`;
+      return state.registry;
+    } catch (err) {
+      const msg = String(err?.message || err);
+      state.error = msg.includes('Failed to fetch') || msg.includes('aborted') || msg.includes('timeout')
+        ? 'Tool server catalog load failed. Check internet, then tap TOOLS again.'
+        : `Tool server sync failed: ${msg}`;
       return null;
-    } finally {
-      state.loading = false;
-    }
+    } finally { state.loading = false; }
   },
 
   async downloadToDrive(toolId) {
-    const tools = Array.isArray(state.registry?.tools) ? state.registry.tools : [];
-    const tool = tools.find(t => t.id === toolId);
-    if (!tool) throw new Error('Tool not found in server.');
-    if (!Drive.connected()) throw new Error('Link Google Drive in STORAGE first so files save on Drive.');
+    const tool = (state.registry?.tools || []).find(t => t.id === toolId);
+    if (!tool) throw new Error('Tool not found in catalog. Open TOOLS and refresh.');
+    if (!Drive.connected()) throw new Error('Connect Google Drive in STORAGE first, then install the tool.');
+    const { repo, token } = getCfg();
 
-    state.downloadingId = toolId;
+    state.activeDownloadId = toolId;
+    state.error = '';
+    state.progress = { id: toolId, name: tool.name, pct: 0, text: 'Preparing install…' };
+
+    const previous = state.installed[toolId] || null;
+    state.installed[toolId] = { ...(previous || {}), id: tool.id, name: tool.name, version: tool.version, status: 'installing', installedAt: nowIso(), error: '' };
+    persistInstalled();
+
+    const files = Array.isArray(tool.files) ? tool.files : [];
+    if (!files.length) throw new Error('Tool has no downloadable files.');
+
+    const uploaded = [];
+    let doneFiles = 0;
+    const totalFiles = files.length + 2; // + manifest + index
+    const bump = (text, fileFrac = 0) => {
+      const pct = Math.max(0, Math.min(99, Math.round(((doneFiles + fileFrac) / totalFiles) * 100)));
+      state.progress = { id: toolId, name: tool.name, pct, text };
+    };
+
     try {
-      const folderId = await Drive.ensureSubfolder(`Tools/${tool.id}`);
-      const targetFiles = Array.isArray(tool.files) ? tool.files : [];
-      const savedNames = [];
-      for (const f of targetFiles) {
-        let bytes;
-        if (f.releaseAssetUrl) {
-          // Public release assets need no auth; only send the optional token to
-          // GitHub's API host, never to a third-party asset host.
-          const { token } = cfg();
-          const headers = { Accept: 'application/octet-stream' };
-          if (token && /^https:\/\/api\.github\.com\//i.test(f.releaseAssetUrl)) {
-            headers.Authorization = `Bearer ${token}`;
-          }
-          const r = await fetch(f.releaseAssetUrl, { headers });
-          if (!r.ok) throw new Error(`Failed downloading ${f.name} (HTTP ${r.status})`);
-          bytes = new Uint8Array(await r.arrayBuffer());
-        } else {
-          bytes = await fetchRepoFile(f.path, true);
-        }
-        await Drive.uploadBinary(f.name, bytes, f.mimeType || 'application/octet-stream', folderId);
-        savedNames.push(f.name);
+      bump('Checking Google Drive…');
+      const folder = await Drive.ensureSubfolder(`Tools/${tool.id}`);
+
+      // download & upload each file
+      for (const file of files) {
+        const fname = String(file.name || file.path?.split('/').pop() || 'file.bin');
+        bump(`Downloading ${fname}…`, 0);
+        const dl = await fetchBufferWithFallback(file, repo, token, (received, total) => {
+          const frac = total ? Math.min(1, received / total) : 0.2;
+          bump(`Downloading ${fname} (${fmtSize(received)}${total ? ` / ${fmtSize(total)}` : ''})`, frac * 0.75);
+        });
+        bump(`Saving ${fname} to Drive…`, 0.8);
+        const uploadedFile = await Drive.uploadBinary(fname, dl.bytes, dl.mimeType || file.mimeType || 'application/octet-stream', folder.id);
+        uploaded.push({ name: fname, fileId: uploadedFile?.id || null, size: dl.bytes.byteLength, source: dl.source });
+        doneFiles += 1;
+        bump(`Saved ${fname}`, 0);
       }
-      if (tool.entry) {
-        const entryText = await fetchRepoFile(tool.entry, false);
-        await Drive.upload('manifest.json', JSON.stringify({ ...tool, entrySource: entryText }, null, 2), folderId);
-      }
-      state.installed[tool.id] = {
+
+      // save manifest
+      bump('Saving manifest…', 0.1);
+      const manifest = { ...tool, installedAt: nowIso(), installState: 'installed', storage: { provider: 'google_drive', folderId: folder.id, folderPath: `JARVIS STORAGE/Tools/${tool.id}` } };
+      await Drive.upload('manifest.json', JSON.stringify(manifest, null, 2), folder.id);
+      doneFiles += 1;
+
+      // save skill index (local + drive)
+      const skills = Array.isArray(tool.skills) ? tool.skills : [];
+      const skillIndex = { toolId: tool.id, toolName: tool.name, version: tool.version, updatedAt: nowIso(), skills };
+      bump('Saving skill index…', 0.2);
+      await Drive.upload('skill-index.json', JSON.stringify(skillIndex, null, 2), folder.id);
+      doneFiles += 1;
+
+      const record = {
         id: tool.id,
-        name: tool.name || tool.id,
+        name: tool.name,
+        version: tool.version,
         description: tool.description || '',
         logo: tool.logo || '',
-        version: tool.version || '1.0.0',
-        sizeBytes: tool.sizeBytes || 0,
-        skills: Array.isArray(tool.skills) ? tool.skills
-          : (tool.aiDeclaration ? [{ name: tool.aiDeclaration.name || tool.id, description: tool.aiDeclaration.description || tool.description || '' }] : []),
+        entry: tool.entry || '',
         aiDeclaration: tool.aiDeclaration || null,
-        storage: 'google_drive',
-        files: savedNames,
-        installedAt: Date.now(),
+        skills,
+        skillCount: skills.length,
+        installedAt: nowIso(),
+        status: 'installed',
+        driveFolderId: folder.id,
+        driveFolderPath: `JARVIS STORAGE/Tools/${tool.id}`,
+        uploadedFiles: uploaded,
+        sizeBytes: tool.sizeBytes || uploaded.reduce((a, f) => a + (Number(f.size) || 0), 0),
+        sourceRepo: repo,
       };
-      saveInstalled();
-      state.statusNote = `${tool.name || tool.id} saved to Google Drive.`;
-      return state.installed[tool.id];
+      state.installed[tool.id] = record;
+      // keep old key removed
+      if (tool.id === 'game-build-skill') delete state.installed['fast-game-tool'];
+      persistInstalled();
+
+      // update _index.json in Tools root (best effort)
+      try {
+        const toolsFolder = await Drive.ensureSubfolder('Tools');
+        const idx = { server: state.registry?.server || 'JARVIS TOOL SERVER', updatedAt: nowIso(), installed: getInstalledList().map(t => ({ id: t.id, name: t.name, version: t.version, status: t.status, skillCount: t.skillCount || (t.skills||[]).length, installedAt: t.installedAt, driveFolderPath: t.driveFolderPath })) };
+        await Drive.upload('_index.json', JSON.stringify(idx, null, 2), toolsFolder.id);
+      } catch {}
+
+      state.progress = { id: toolId, name: tool.name, pct: 100, text: 'Installed successfully.' };
+      state.statusNote = `${tool.name} installed. Skills are ready to use.`;
+      return record;
+    } catch (err) {
+      const msg = String(err?.message || err);
+      state.installed[toolId] = {
+        ...(state.installed[toolId] || {}),
+        id: tool.id, name: tool.name, version: tool.version,
+        status: 'error',
+        error: msg,
+        installedAt: state.installed[toolId]?.installedAt || nowIso(),
+        driveFolderPath: `JARVIS STORAGE/Tools/${tool.id}`,
+      };
+      persistInstalled();
+      state.error = `Install failed: ${msg}`;
+      state.progress = { id: toolId, name: tool.name, pct: 0, text: `Install failed: ${msg}` };
+      throw err;
     } finally {
-      state.downloadingId = '';
+      state.activeDownloadId = null;
+      setTimeout(() => { if (state.progress?.id === toolId && state.progress.pct === 100) { state.progress = null; } }, 1200);
     }
   },
 
   removeInstalled(toolId) {
-    if (state.installed[toolId]) {
-      delete state.installed[toolId];
-      saveInstalled();
-    }
+    delete state.installed[toolId];
+    persistInstalled();
   },
 
   renderHtml() {
-    const { repo, token } = cfg();
-    const online = !state.error && !!state.registry;
+    const { repo } = getCfg();
+    const registry = state.registry;
+    const tools = Array.isArray(registry?.tools) ? registry.tools : [];
+    const installedList = getInstalledList();
+    const skillsList = getInstalledSkills();
+    const online = !!registry;
     const driveReady = Drive.connected();
-    const tools = Array.isArray(state.registry?.tools) ? state.registry.tools : [];
-    const downloadedList = Object.values(state.installed || {});
-    const skillsList = extractSkills(state.installed);
 
-    const renderToolCard = (t, isDownloadedTab = false) => {
+    const renderCard = (t) => {
       const inst = state.installed[t.id];
-      const busy = state.downloadingId === t.id;
-      const logoHtml = t.logo && /^https?:|^data:/i.test(t.logo)
-        ? `<img src="${esc(t.logo)}" alt="" class="ts-logo-img">`
-        : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`;
+      const isInstalled = inst?.status === 'installed';
+      const isInstalling = state.activeDownloadId === t.id;
+      const isError = inst?.status === 'error';
+      const pct = (state.progress?.id === t.id) ? state.progress.pct : (isInstalled ? 100 : 0);
+      const statusText = isInstalling ? (state.progress?.text || 'Installing…')
+        : isInstalled ? `Installed ✓ · ${inst.skillCount || (inst.skills||[]).length || 0} skills`
+        : isError ? `Install failed · ${inst.error || 'Retry'}`
+        : `${t.skillCount || (t.skills||[]).length || 0} skills`;
+      const btnLabel = isInstalling ? `INSTALLING ${pct}%` : isInstalled ? 'INSTALLED ✓' : isError ? 'RETRY INSTALL' : 'INSTALL';
       return `
-        <div class="ts-card">
-          <div class="ts-logo">${logoHtml}</div>
+        <div class="ts-card ${isInstalled ? 'installed' : ''}">
+          <div class="ts-logo">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`}</div>
           <div class="ts-meta">
-            <b>${esc(t.name || t.id)}</b>
-            <small>${esc(t.description || 'Google Drive cloud tool')} · ${fmtSize(t.sizeBytes)}</small>
+            <b>${esc(t.name)}</b>
+            <small>${esc(t.description || 'No description')}</small>
+            <div class="ts-tags"><span>v${esc(t.version)}</span><span>${esc(fmtSize(t.sizeBytes))}</span><span>${esc(t.category || 'Tool')}</span></div>
+            <div class="ts-status ${isError ? 'bad' : (isInstalled ? 'ok' : '')}">${esc(statusText)}</div>
+            ${(isInstalling || isError) ? `<div class="ts-progress"><div class="ts-progress-bar" style="width:${pct}%"></div></div>` : ''}
           </div>
-          ${isDownloadedTab
-            ? `<button type="button" class="tool-btn" data-ts-rm="${esc(t.id)}">REMOVE</button>`
-            : `<button type="button" class="tool-btn ${inst ? '' : 'primary'}" data-ts-dl="${esc(t.id)}" ${busy ? 'disabled' : ''}>${busy ? 'SAVING…' : (inst ? 'ON DRIVE ✓' : 'DOWNLOAD')}</button>`}
+          <button type="button" class="tool-btn ${isInstalled ? '' : 'primary'}" data-ts-install="${esc(t.id)}" ${isInstalling ? 'disabled' : ''}>${btnLabel}</button>
         </div>`;
     };
 
-    let bodyHtml = '';
+    const renderInstalled = (t) => `
+      <div class="ts-card installed">
+        <div class="ts-logo">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`}</div>
+        <div class="ts-meta">
+          <b>${esc(t.name)}</b>
+          <small>${esc(t.status === 'installed' ? (t.driveFolderPath || 'Saved to Google Drive') : (t.error || 'Install incomplete'))}</small>
+          <div class="ts-tags"><span>v${esc(t.version || '1.0.0')}</span><span>${esc(String(t.skillCount || (t.skills||[]).length || 0))} skills</span><span>${t.status === 'installed' ? 'READY' : 'INCOMPLETE'}</span></div>
+        </div>
+        <div class="ts-actions">
+          ${t.status !== 'installed' ? `<button type="button" class="tool-btn primary" data-ts-install="${esc(t.id)}">RETRY</button>` : ''}
+          <button type="button" class="tool-btn" data-ts-rm="${esc(t.id)}">REMOVE</button>
+        </div>
+      </div>`;
+
+    let body = '';
     if (state.slot === 'downloaded') {
-      bodyHtml = downloadedList.length
-        ? `<div class="ts-list">${downloadedList.map(t => renderToolCard(t, true)).join('')}</div>`
-        : `<div class="ts-empty">
-            <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg></div>
-            <h3>NO DOWNLOADED TOOLS</h3>
-            <p>Tools downloaded from the <b>TOOLS</b> tab are stored directly inside your Google Drive (<code>JARVIS STORAGE/Tools</code>) and listed here.</p>
-          </div>`;
+      body = installedList.length ? `<div class="ts-list">${installedList.map(renderInstalled).join('')}</div>`
+        : `<div class="ts-empty"><div class="ts-empty-ico">📦</div><h3>NO INSTALLED TOOLS</h3><p>Install a tool from TOOLS tab. It will be saved to <code>JARVIS STORAGE/Tools/&lt;tool-id&gt;/</code> and become ready to use.</p></div>`;
     } else if (state.slot === 'skills') {
-      bodyHtml = skillsList.length
-        ? `<div class="ts-list">${skillsList.map(sk => `
-            <div class="ts-card">
-              <div class="ts-logo skill"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
-              <div class="ts-meta">
-                <b>${esc(sk.name)}</b>
-                <small>From ${esc(sk.toolName)} · ${esc(sk.description)}</small>
-              </div>
-              <span class="ts-badge ok">ACTIVE</span>
-            </div>`).join('')}</div>`
-        : `<div class="ts-empty">
-            <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg></div>
-            <h3>NO SKILLS UNLOCKED YET</h3>
-            <p>Every capability inside your downloaded tools appears here automatically so JARVIS AI can execute them seamlessly.</p>
-          </div>`;
+      body = skillsList.length ? `<div class="ts-list">${skillsList.map(sk => `
+        <div class="ts-card"><div class="ts-logo skill">⚡</div><div class="ts-meta"><b>${esc(sk.name)}</b><small>${esc(sk.description || '')}</small><div class="ts-tags"><span>${esc(sk.toolName)}</span><span>READY</span></div></div><span class="ts-badge ok">LEARNED</span></div>`).join('')}</div>`
+        : `<div class="ts-empty"><div class="ts-empty-ico">⚡</div><h3>NO SKILLS READY</h3><p>Install a tool first. Its skills will appear here and JARVIS will use them when needed.</p></div>`;
     } else {
-      bodyHtml = tools.length
-        ? `<div class="ts-list">${tools.map(t => renderToolCard(t, false)).join('')}</div>`
-        : `<div class="ts-empty">
-            <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg></div>
-            <h3>${online ? 'ONLINE · 0 TOOLS YET' : 'LATEST TOOLS'}</h3>
-            <p>${online
-              ? 'Public catalog is live. Any new tool you publish appears here without updating the app.'
-              : 'Public catalog opens automatically. Add a token in ACCESS only to raise GitHub’s rate limit.'}</p>
-          </div>`;
+      body = tools.length ? `<div class="ts-list">${tools.map(renderCard).join('')}</div>`
+        : `<div class="ts-empty"><div class="ts-empty-ico">🧩</div><h3>${online ? 'NO TOOLS PUBLISHED YET' : 'TOOL STORE OFFLINE'}</h3><p>${online ? 'New tools will appear here automatically when published. No app update needed.' : 'Open TOOLS with internet connected to load the public catalog.'}</p></div>`;
     }
 
     return `
       <div class="ts-wrap">
         <div class="ts-slots" role="tablist" aria-label="Tool views">
-          <button type="button" class="ts-slot ${state.slot === 'tools' ? 'active' : ''}" data-ts-slot="tools">
-            <span class="ts-slot-lbl">TOOLS</span>
-            <small>${tools.length}</small>
-          </button>
-          <button type="button" class="ts-slot ${state.slot === 'downloaded' ? 'active' : ''}" data-ts-slot="downloaded">
-            <span class="ts-slot-lbl">DOWNLOADED</span>
-            <small>${downloadedList.length}</small>
-          </button>
-          <button type="button" class="ts-slot ${state.slot === 'skills' ? 'active' : ''}" data-ts-slot="skills">
-            <span class="ts-slot-lbl">SKILLS</span>
-            <small>${skillsList.length}</small>
-          </button>
+          <button type="button" class="ts-slot ${state.slot === 'tools' ? 'active' : ''}" data-ts-slot="tools"><span class="ts-slot-lbl">TOOLS</span><small>${tools.length}</small></button>
+          <button type="button" class="ts-slot ${state.slot === 'downloaded' ? 'active' : ''}" data-ts-slot="downloaded"><span class="ts-slot-lbl">DOWNLOADED</span><small>${installedList.length}</small></button>
+          <button type="button" class="ts-slot ${state.slot === 'skills' ? 'active' : ''}" data-ts-slot="skills"><span class="ts-slot-lbl">SKILLS</span><small>${skillsList.length}</small></button>
         </div>
-
         <div class="ts-bar">
           <span class="ts-dot ${online ? 'on' : ''}"></span>
-          <span class="ts-bar-txt">${state.loading ? 'Syncing…' : (online ? 'Public Server Online' : 'Server Offline')} · Drive ${driveReady ? '✓' : 'Off'}</span>
+          <span class="ts-bar-txt">${state.loading ? 'Syncing catalog…' : (online ? 'Public Store Online' : 'Store Offline')} · Drive ${driveReady ? 'Connected' : 'Not connected'}</span>
           <button type="button" class="tool-btn" data-ts="config">${state.showConfig ? 'CLOSE' : 'ACCESS'}</button>
         </div>
-
         ${state.showConfig ? `
           <div class="ts-cfg">
             <label class="ts-lbl" for="tsRepoIn">Tool Server Repository</label>
             <input id="tsRepoIn" type="text" value="${esc(repo)}" placeholder="owner/jarvis-tools-server" autocapitalize="none" spellcheck="false">
             <label class="ts-lbl" for="tsTokenIn" style="margin-top:10px">GitHub Token (optional)</label>
-            <input id="tsTokenIn" type="password" value="${esc(token)}" placeholder="Only for higher rate limit" autocomplete="off" autocapitalize="none" spellcheck="false">
-            <div class="tool-actions" style="margin:10px 0 0">
-              <button type="button" class="tool-btn primary" data-ts="save-cfg">SAVE &amp; CONNECT</button>
-            </div>
+            <input id="tsTokenIn" type="password" value="" placeholder="Only for higher rate limit" autocomplete="off" autocapitalize="none" spellcheck="false">
+            <div class="tool-actions" style="margin:10px 0 0"><button type="button" class="tool-btn primary" data-ts="save-cfg">SAVE &amp; SYNC</button></div>
           </div>` : ''}
-
         ${state.error ? `<div class="ts-banner bad">${esc(state.error)}</div>` : (state.statusNote ? `<div class="ts-banner ok">${esc(state.statusNote)}</div>` : '')}
-
-        ${bodyHtml}
+        ${body}
       </div>`;
   },
 
@@ -291,42 +440,41 @@ export const ToolServer = {
     const wrap = rootEl?.querySelector('.ts-wrap');
     if (!wrap) return;
     wrap.addEventListener('click', async (e) => {
-      const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-dl], [data-ts-rm]');
+      const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-install], [data-ts-rm]');
       if (!btn) return;
-      if (btn.dataset.tsSlot) {
-        state.slot = btn.dataset.tsSlot;
-        rerender();
-        return;
-      }
+      if (btn.dataset.tsSlot) { state.slot = btn.dataset.tsSlot; rerender(); return; }
       const act = btn.dataset.ts;
-      const dlId = btn.dataset.tsDl;
-      const rmId = btn.dataset.tsRm;
-      if (act === 'config') {
-        state.showConfig = !state.showConfig;
-        rerender();
-      } else if (act === 'save-cfg') {
+      if (act === 'config') { state.showConfig = !state.showConfig; rerender(); return; }
+      if (act === 'save-cfg') {
         const repoVal = wrap.querySelector('#tsRepoIn')?.value?.trim() || DEFAULT_REPO;
         const tokVal = wrap.querySelector('#tsTokenIn')?.value?.trim() || '';
         Store.saveSettings({ ghToolRepo: repoVal, ghToolToken: tokVal });
         await this.syncRegistry();
         if (!state.error) state.showConfig = false;
         rerender();
-        if (toast) toast(state.error || 'Tool server connected.');
-      } else if (dlId) {
-        try {
-          rerender();
-          await this.downloadToDrive(dlId);
-          rerender();
-          if (toast) toast('Saved tool & data to Google Drive.');
-        } catch (err) {
-          if (toast) toast(err?.message || 'Download failed', 5000);
-          rerender();
-        }
-      } else if (rmId) {
-        this.removeInstalled(rmId);
-        rerender();
-        if (toast) toast('Removed from installed tool index.');
+        if (toast) toast(state.error || 'Tool store synced.');
+        return;
       }
+      const installId = btn.dataset.tsInstall;
+      if (installId) {
+        if (state.activeDownloadId) return;
+        // if installed and same version, no fake reinstall
+        const tool = (state.registry?.tools || []).find(t => t.id === installId);
+        const inst = state.installed[installId];
+        if (tool && inst?.status === 'installed' && inst?.version === tool.version) { if (toast) toast(`${tool.name} already installed.`); return; }
+        state.error = ''; rerender();
+        try {
+          await this.downloadToDrive(installId);
+          rerender();
+          if (toast) toast(`${tool?.name || 'Tool'} installed and ready.`);
+        } catch (err) {
+          rerender();
+          if (toast) toast(err?.message || 'Install failed', 4500);
+        }
+        return;
+      }
+      const rmId = btn.dataset.tsRm;
+      if (rmId) { this.removeInstalled(rmId); rerender(); if (toast) toast('Removed from installed list. Drive files kept.'); }
     });
   }
 };
