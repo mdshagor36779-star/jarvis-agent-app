@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-18-10` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-18-11` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,13 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-18 — `2026-12-18-11` (FAST GAME TOOL public release in JARVIS Tool Server)
+- User requested: release the "fast game tool" as a public tool in the JARVIS tool server. Source provided: `https://github.com/gamedev-skills/awesome-gamedev-agent-skills.git` (public, Apache-2.0, 82 SKILL.md files, router + game-loop + 10 engines).
+- **Tool server repo (`mdshagor36779-star/jarvis-tools-server`, now PUBLIC)**: added `tools/fast-game-tool/` with `manifest.json`, `logo.svg`, `router-skill.md`, `SKILLS.md`, `UPSTREAM-LICENSE`, `UPSTREAM-NOTICE`, and the full bundle `fast-game-tool-1.0.0.zip` (6.0 MB, 83 bundled skills). `registry.json` is now a public catalog (`server: JARVIS PUBLIC TOOL SERVER`, `visibility: public`) containing `fast-game-tool` v1.0.0 with Google Drive target `JARVIS STORAGE/Tools/fast-game-tool/`, GitHub release asset URL, Gemini `aiDeclaration` (`fast_game_tool`) and the full 83-skill list.
+- **Public release**: GitHub release `fast-game-tool-1.0.0` published with the zip asset: `https://github.com/mdshagor36779-star/jarvis-tools-server/releases/tag/fast-game-tool-1.0.0`.
+- **JARVIS app (`js/tool-server.js`)**: tool catalog sync now works without a GitHub token (public server). Token is optional/rate-limit only and is sent only to `api.github.com` asset hosts (never to third-party hosts). UI copy changed from Private to Public server. Registry caches and installed-skill extraction unchanged.
+- Repo pushed (`13998c7` tool server, JARVIS app commit below). Build stamp bumped to `2026-12-18-11`; APK rebuilt and newest kept in `/sdcard/Download`.
 
 ### 2026-12-18 — `2026-12-18-10` (Cached Drive listing no longer disappears while the app is idle)
 - Verified the previous "instant cold open" fix in a live browser with a seeded Drive token/cache. Reopening the app, unlocking with the time passcode, then opening JARVIS STORAGE still showed `GOOGLE DRIVE · 0 ITEMS`, `RECONNECTING TO STORAGE` and an empty folder — even though `jarvis_gdrive_list_cache_v1` contained `Projects`, `Documents`, `Media`, `notes.txt`, `profile.png`.

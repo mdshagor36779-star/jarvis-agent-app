@@ -1,7 +1,7 @@
 /**
- * JARVIS Private GitHub Tool Server Client & 3-Slot Tool Manager UI.
+ * JARVIS Public GitHub Tool Server Client & 3-Slot Tool Manager UI.
  * Slots:
- *   1. TOOLS      - Latest online tools published to private GitHub repo
+ *   1. TOOLS      - Latest tools published to the public GitHub repo
  *   2. DOWNLOADED - Tools saved onto Google Drive (JARVIS STORAGE/Tools/<id>/)
  *   3. SKILLS     - AI skills provided by the downloaded tools
  */
@@ -55,18 +55,18 @@ function saveInstalled() {
 
 async function fetchRepoFile(path, asBytes = false) {
   const { repo, token } = cfg();
-  if (!token) throw new Error('Add your Private Server Token in Server Access first.');
   const cleanPath = String(path || '').replace(/^\/+/, '');
   const url = `https://api.github.com/repos/${repo}/contents/${cleanPath}?t=${Date.now()}`;
-  const res = await fetch(url, {
-    headers: {
-      Authorization: `Bearer ${token}`,
-      Accept: 'application/vnd.github.raw+json',
-      'X-GitHub-Api-Version': '2022-11-28',
-    },
-  });
+  const headers = {
+    Accept: 'application/vnd.github.raw+json',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  // Public tool server works without any token. A token is optional and only
+  // raises GitHub's unauthenticated rate limit.
+  if (token) headers.Authorization = `Bearer ${token}`;
+  const res = await fetch(url, { headers });
   if (res.status === 401 || res.status === 403 || res.status === 404) {
-    throw new Error(`Private repo access error (HTTP ${res.status}). Verify your Token.`);
+    throw new Error(`Tool server access error (HTTP ${res.status}). Check the repo and optional Token.`);
   }
   if (!res.ok) throw new Error(`Server error (HTTP ${res.status})`);
   if (asBytes) return new Uint8Array(await res.arrayBuffer());
@@ -100,12 +100,7 @@ export const ToolServer = {
   },
 
   async syncRegistry() {
-    const { token } = cfg();
-    if (!token) {
-      state.error = '';
-      state.statusNote = '';
-      return state.registry;
-    }
+    // The catalog is public: sync it on every app open even with no token.
     state.loading = true;
     state.error = '';
     try {
@@ -114,10 +109,10 @@ export const ToolServer = {
       state.registry = data;
       try { localStorage.setItem(CACHE_KEY, JSON.stringify(data)); } catch {}
       const count = Array.isArray(data.tools) ? data.tools.length : 0;
-      state.statusNote = count ? `Synced · ${count} tool(s)` : 'Server connected · 0 tools published yet';
+      state.statusNote = count ? `Public catalog synced · ${count} tool(s)` : 'Server connected · 0 tools published yet';
       return data;
     } catch (e) {
-      state.error = e?.message || 'Could not reach private tool server.';
+      state.error = e?.message || 'Could not reach tool server.';
       state.statusNote = '';
       return null;
     } finally {
@@ -139,10 +134,14 @@ export const ToolServer = {
       for (const f of targetFiles) {
         let bytes;
         if (f.releaseAssetUrl) {
+          // Public release assets need no auth; only send the optional token to
+          // GitHub's API host, never to a third-party asset host.
           const { token } = cfg();
-          const r = await fetch(f.releaseAssetUrl, {
-            headers: token ? { Authorization: `Bearer ${token}`, Accept: 'application/octet-stream' } : {},
-          });
+          const headers = { Accept: 'application/octet-stream' };
+          if (token && /^https:\/\/api\.github\.com\//i.test(f.releaseAssetUrl)) {
+            headers.Authorization = `Bearer ${token}`;
+          }
+          const r = await fetch(f.releaseAssetUrl, { headers });
           if (!r.ok) throw new Error(`Failed downloading ${f.name} (HTTP ${r.status})`);
           bytes = new Uint8Array(await r.arrayBuffer());
         } else {
@@ -186,7 +185,7 @@ export const ToolServer = {
 
   renderHtml() {
     const { repo, token } = cfg();
-    const online = !!token && !state.error && !!state.registry;
+    const online = !state.error && !!state.registry;
     const driveReady = Drive.connected();
     const tools = Array.isArray(state.registry?.tools) ? state.registry.tools : [];
     const downloadedList = Object.values(state.installed || {});
@@ -243,8 +242,8 @@ export const ToolServer = {
             <div class="ts-empty-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg></div>
             <h3>${online ? 'ONLINE · 0 TOOLS YET' : 'LATEST TOOLS'}</h3>
             <p>${online
-              ? 'Server connected. Any new tool you publish will automatically appear here without updating the app.'
-              : 'Connect your Private Tool Server Token in Server Access once to stream new tools dynamically to Google Drive.'}</p>
+              ? 'Public catalog is live. Any new tool you publish appears here without updating the app.'
+              : 'Public catalog opens automatically. Add a token in ACCESS only to raise GitHub’s rate limit.'}</p>
           </div>`;
     }
 
@@ -267,16 +266,16 @@ export const ToolServer = {
 
         <div class="ts-bar">
           <span class="ts-dot ${online ? 'on' : ''}"></span>
-          <span class="ts-bar-txt">${state.loading ? 'Syncing…' : (online ? 'Private Server Online' : 'Server Access Needed')} · Drive ${driveReady ? '✓' : 'Off'}</span>
+          <span class="ts-bar-txt">${state.loading ? 'Syncing…' : (online ? 'Public Server Online' : 'Server Offline')} · Drive ${driveReady ? '✓' : 'Off'}</span>
           <button type="button" class="tool-btn" data-ts="config">${state.showConfig ? 'CLOSE' : 'ACCESS'}</button>
         </div>
 
         ${state.showConfig ? `
           <div class="ts-cfg">
-            <label class="ts-lbl" for="tsRepoIn">Private Server Repository</label>
+            <label class="ts-lbl" for="tsRepoIn">Tool Server Repository</label>
             <input id="tsRepoIn" type="text" value="${esc(repo)}" placeholder="owner/jarvis-tools-server" autocapitalize="none" spellcheck="false">
-            <label class="ts-lbl" for="tsTokenIn" style="margin-top:10px">Owner / AI GitHub Token</label>
-            <input id="tsTokenIn" type="password" value="${esc(token)}" placeholder="ghp_... or github_pat_..." autocomplete="off" autocapitalize="none" spellcheck="false">
+            <label class="ts-lbl" for="tsTokenIn" style="margin-top:10px">GitHub Token (optional)</label>
+            <input id="tsTokenIn" type="password" value="${esc(token)}" placeholder="Only for higher rate limit" autocomplete="off" autocapitalize="none" spellcheck="false">
             <div class="tool-actions" style="margin:10px 0 0">
               <button type="button" class="tool-btn primary" data-ts="save-cfg">SAVE &amp; CONNECT</button>
             </div>
@@ -312,7 +311,7 @@ export const ToolServer = {
         await this.syncRegistry();
         if (!state.error) state.showConfig = false;
         rerender();
-        if (toast) toast(state.error || 'Private tool server connected.');
+        if (toast) toast(state.error || 'Tool server connected.');
       } else if (dlId) {
         try {
           rerender();
