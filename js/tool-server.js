@@ -4,8 +4,8 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-18-13';
-import { Drive } from './drive.js?v=2026-12-18-13';
+import { Store } from './store.js?v=2026-12-18-14';
+import { Drive } from './drive.js?v=2026-12-18-14';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
@@ -82,6 +82,8 @@ const state = {
   showConfig: false,
   activeDownloadId: null,
   progress: null, // {id,name,pct,text}
+  _notify: null, // set by bind() so progress can repaint live
+  _lastNotify: 0,
 };
 
 function migrateInstalled(map) {
@@ -94,7 +96,11 @@ function migrateInstalled(map) {
       id: 'game-build-skill',
       name: old.name === 'FAST GAME TOOL' ? 'Game Build Skill' : old.name,
       migratedFrom: 'fast-game-tool',
-      status: old.status || 'needs_reinstall',
+      // Never carry an old "installed" flag over: the legacy build saved files
+      // in the wrong Drive folder, so it must be installed again for real.
+      status: 'needs_reinstall',
+      error: 'Reinstall required to place skill files in the correct tool folder.',
+      skills: Array.isArray(old.skills) ? old.skills : [],
     };
   }
   // drop old key to avoid duplicate card
@@ -199,13 +205,13 @@ function buildSkillPromptBlock() {
   for (const t of installed) {
     const skills = (Array.isArray(t.skills) ? t.skills : []).slice(0, 120);
     const names = skills.map(s => (typeof s === 'string' ? s : s.name)).filter(Boolean);
-    lines.push(`- ${t.name} (id:${t.id}, v${t.version || '1.0.0'}, ${names.length} skills) entry:${t.entry || 'manifest.json'} storage:${t.driveFolderPath || `JARVIS STORAGE/Tools/${t.id}`}`);
+    lines.push(`- ${t.name} (id:${t.id}, v${t.version || '1.0.0'}, ${names.length} skills) toolCall:${t.aiDeclaration?.name || t.id} storage:${t.driveFolderPath || `JARVIS STORAGE/Tools/${t.id}`}`);
     if (names.length) lines.push(`  skills: ${names.slice(0, 40).join(', ')}${names.length > 40 ? ` ...(+${names.length - 40})` : ''}`);
   }
   return [
     'INSTALLED JARVIS TOOL PACKS (available now; no app update needed):',
     ...lines,
-    'When user asks to use an installed tool/skill: first call read_project_file or google_drive_list/google_drive_download for the relevant file in JARVIS STORAGE/Tools/<tool-id>/ (start with manifest.json, skill-index.json, router-skill.md, then the specific SKILL.md). Apply the skill instructions to the user request. Do not claim a skill is unavailable if its tool is installed.',
+    'To use one: call its tool declaration (for example game_build_skill) with the user request, OR call read_tool_skill with tool_id and file (manifest.json, skill-index.json, router-skill.md, or a skill name/path). The tool returns the actual SKILL.md instructions — apply them to the user request. Use list_installed_tools when unsure what is installed. Never claim a skill is unavailable if its tool is listed above.',
   ].join('\n');
 }
 
@@ -258,6 +264,12 @@ export const ToolServer = {
     const bump = (text, fileFrac = 0) => {
       const pct = Math.max(0, Math.min(99, Math.round(((doneFiles + fileFrac) / totalFiles) * 100)));
       state.progress = { id: toolId, name: tool.name, pct, text };
+      // Repaint live progress without waiting for the install to finish.
+      const now = Date.now();
+      if (typeof state._notify === 'function' && (now - state._lastNotify > 120 || pct === 99)) {
+        state._lastNotify = now;
+        try { state._notify(); } catch {}
+      }
     };
 
     try {
@@ -276,29 +288,30 @@ export const ToolServer = {
       }
 
       bump('Checking Google Drive…', 0);
-      const folder = await Drive.ensureSubfolder(`Tools/${tool.id}`);
+      // ensureSubfolder returns the folder ID string (not an object).
+      const folderId = await Drive.ensureSubfolder(`Tools/${tool.id}`);
 
-      // Upload downloaded files
+      // Upload downloaded files into THAT tool folder.
       let uploadCount = 0;
       for (const item of downloaded) {
         const { fname, dl, file } = item;
         bump(`Saving ${fname} to Drive…`, (uploadCount / Math.max(1, downloaded.length)) * 0.2);
-        const uploadedFile = await Drive.uploadBinary(fname, dl.bytes, dl.mimeType || file.mimeType || 'application/octet-stream', folder.id);
+        const uploadedFile = await Drive.uploadBinary(fname, dl.bytes, dl.mimeType || file.mimeType || 'application/octet-stream', folderId);
         uploaded.push({ name: fname, fileId: uploadedFile?.id || null, size: dl.bytes.byteLength, source: dl.source });
         uploadCount += 1;
       }
 
       // save manifest
       bump('Saving manifest…', 0.1);
-      const manifest = { ...tool, installedAt: nowIso(), installState: 'installed', storage: { provider: 'google_drive', folderId: folder.id, folderPath: `JARVIS STORAGE/Tools/${tool.id}` } };
-      await Drive.upload('manifest.json', JSON.stringify(manifest, null, 2), folder.id);
+      const manifest = { ...tool, installedAt: nowIso(), installState: 'installed', storage: { provider: 'google_drive', folderId, folderPath: `JARVIS STORAGE/Tools/${tool.id}` } };
+      await Drive.upload('manifest.json', JSON.stringify(manifest, null, 2), folderId);
       doneFiles += 1;
 
       // save skill index (local + drive)
       const skills = Array.isArray(tool.skills) ? tool.skills : [];
       const skillIndex = { toolId: tool.id, toolName: tool.name, version: tool.version, updatedAt: nowIso(), skills };
       bump('Saving skill index…', 0.2);
-      await Drive.upload('skill-index.json', JSON.stringify(skillIndex, null, 2), folder.id);
+      await Drive.upload('skill-index.json', JSON.stringify(skillIndex, null, 2), folderId);
       doneFiles += 1;
 
       const record = {
@@ -313,7 +326,7 @@ export const ToolServer = {
         skillCount: skills.length,
         installedAt: nowIso(),
         status: 'installed',
-        driveFolderId: folder.id,
+        driveFolderId: folderId,
         driveFolderPath: `JARVIS STORAGE/Tools/${tool.id}`,
         uploadedFiles: uploaded,
         sizeBytes: tool.sizeBytes || uploaded.reduce((a, f) => a + (Number(f.size) || 0), 0),
@@ -326,9 +339,9 @@ export const ToolServer = {
 
       // update _index.json in Tools root (best effort)
       try {
-        const toolsFolder = await Drive.ensureSubfolder('Tools');
+        const toolsFolderId = await Drive.ensureSubfolder('Tools');
         const idx = { server: state.registry?.server || 'JARVIS TOOL SERVER', updatedAt: nowIso(), installed: getInstalledList().map(t => ({ id: t.id, name: t.name, version: t.version, status: t.status, skillCount: t.skillCount || (t.skills||[]).length, installedAt: t.installedAt, driveFolderPath: t.driveFolderPath })) };
-        await Drive.upload('_index.json', JSON.stringify(idx, null, 2), toolsFolder.id);
+        await Drive.upload('_index.json', JSON.stringify(idx, null, 2), toolsFolderId);
       } catch {}
 
       state.progress = { id: toolId, name: tool.name, pct: 100, text: 'Installed successfully.' };
@@ -354,10 +367,53 @@ export const ToolServer = {
     }
   },
 
-  removeInstalled(toolId) {
+  /** Verify installed tools really have their manifest in Drive. Offline = no change. */
+  async verifyInstalled() {
+    if (!Drive.connected()) return;
+    let changed = false;
+    for (const rec of getInstalledList()) {
+      if (rec.status !== 'installed') continue;
+      // Old broken installs saved driveFolderId as undefined (wrong folder.id bug).
+      if (!rec.driveFolderId) {
+        state.installed[rec.id] = {
+          ...rec,
+          status: 'needs_reinstall',
+          error: 'Previous install was incomplete. Reinstall to save files in the correct tool folder.',
+        };
+        changed = true;
+        continue;
+      }
+      try {
+        const items = await Drive.list(rec.driveFolderId, { force: false });
+        const hasManifest = (items || []).some(f => !f.dir && f.name.toLowerCase() === 'manifest.json');
+        if (!hasManifest) {
+          state.installed[rec.id] = {
+            ...rec,
+            status: 'needs_reinstall',
+            error: 'Installed files are missing in Drive. Install again.',
+          };
+          changed = true;
+        }
+      } catch { /* network hiccup: keep current state */ }
+    }
+    if (changed) persistInstalled();
+    return changed;
+  },
+
+  async uninstall(toolId, { removeDriveFiles = false } = {}) {
+    const rec = state.installed[toolId];
+    if (removeDriveFiles && rec?.driveFolderId) {
+      try {
+        const items = await Drive.list(rec.driveFolderId, { force: true }) || [];
+        for (const f of items) { try { await Drive.deleteFile(f.id); } catch {} }
+        try { await Drive.deleteFile(rec.driveFolderId); } catch {}
+      } catch {}
+    }
     delete state.installed[toolId];
     persistInstalled();
   },
+
+  removeInstalled(toolId) { this.uninstall(toolId); },
 
   renderHtml() {
     const { repo } = getCfg();
@@ -372,13 +428,13 @@ export const ToolServer = {
       const inst = state.installed[t.id];
       const isInstalled = inst?.status === 'installed';
       const isInstalling = state.activeDownloadId === t.id;
-      const isError = inst?.status === 'error';
+      const isError = inst?.status === 'error' || inst?.status === 'needs_reinstall';
       const pct = (state.progress?.id === t.id) ? state.progress.pct : (isInstalled ? 100 : 0);
       const statusText = isInstalling ? (state.progress?.text || 'Installing…')
         : isInstalled ? `Installed ✓ · ${inst.skillCount || (inst.skills||[]).length || 0} skills`
-        : isError ? `Install failed · ${inst.error || 'Retry'}`
+        : isError ? `Reinstall needed · ${inst.error || 'Retry'}`
         : `${t.skillCount || (t.skills||[]).length || 0} skills`;
-      const btnLabel = isInstalling ? `INSTALLING ${pct}%` : isInstalled ? 'INSTALLED ✓' : isError ? 'RETRY INSTALL' : 'INSTALL';
+      const btnLabel = isInstalling ? `INSTALLING ${pct}%` : isInstalled ? 'INSTALLED ✓' : isError ? 'REINSTALL' : 'INSTALL';
       return `
         <div class="ts-card ${isInstalled ? 'installed' : ''}">
           <div class="ts-logo">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`}</div>
@@ -402,8 +458,8 @@ export const ToolServer = {
           <div class="ts-tags"><span>v${esc(t.version || '1.0.0')}</span><span>${esc(String(t.skillCount || (t.skills||[]).length || 0))} skills</span><span>${t.status === 'installed' ? 'READY' : 'INCOMPLETE'}</span></div>
         </div>
         <div class="ts-actions">
-          ${t.status !== 'installed' ? `<button type="button" class="tool-btn primary" data-ts-install="${esc(t.id)}">RETRY</button>` : ''}
-          <button type="button" class="tool-btn" data-ts-rm="${esc(t.id)}">REMOVE</button>
+          ${t.status !== 'installed' ? `<button type="button" class="tool-btn primary" data-ts-install="${esc(t.id)}">REINSTALL</button>` : ''}
+          <button type="button" class="tool-btn ${state._confirmRemove === t.id ? 'primary' : ''}" data-ts-rm="${esc(t.id)}">${state._confirmRemove === t.id ? 'CONFIRM REMOVE' : 'REMOVE'}</button>
         </div>
       </div>`;
 
@@ -412,9 +468,19 @@ export const ToolServer = {
       body = installedList.length ? `<div class="ts-list">${installedList.map(renderInstalled).join('')}</div>`
         : `<div class="ts-empty"><div class="ts-empty-ico">📦</div><h3>NO INSTALLED TOOLS</h3><p>Install a tool from TOOLS tab. It will be saved to <code>JARVIS STORAGE/Tools/&lt;tool-id&gt;/</code> and become ready to use.</p></div>`;
     } else if (state.slot === 'skills') {
-      body = skillsList.length ? `<div class="ts-list">${skillsList.map(sk => `
-        <div class="ts-card"><div class="ts-logo skill">⚡</div><div class="ts-meta"><b>${esc(sk.name)}</b><small>${esc(sk.description || '')}</small><div class="ts-tags"><span>${esc(sk.toolName)}</span><span>READY</span></div></div><span class="ts-badge ok">LEARNED</span></div>`).join('')}</div>`
-        : `<div class="ts-empty"><div class="ts-empty-ico">⚡</div><h3>NO SKILLS READY</h3><p>Install a tool first. Its skills will appear here and JARVIS will use them when needed.</p></div>`;
+      // Group skills by their tool folder, as the user asked: one tool folder = its own skills.
+      const groups = new Map();
+      for (const sk of skillsList) {
+        if (!groups.has(sk.toolId)) groups.set(sk.toolId, { name: sk.toolName, items: [] });
+        groups.get(sk.toolId).items.push(sk);
+      }
+      body = groups.size ? `<div class="ts-skill-groups">${[...groups.entries()].map(([id, g]) => `
+        <div class="ts-skill-group">
+          <div class="ts-skill-group-head">📁 ${esc(g.name)} <small>${esc(id)} · ${g.items.length} skills</small></div>
+          <div class="ts-list">${g.items.map(sk => `
+            <div class="ts-card"><div class="ts-logo skill">⚡</div><div class="ts-meta"><b>${esc(sk.name)}</b><small>${esc(sk.description || '')}</small><div class="ts-tags"><span>JARVIS STORAGE/Tools/${esc(id)}</span><span>READY</span></div></div><span class="ts-badge ok">LEARNED</span></div>`).join('')}</div>
+        </div>`).join('')}</div>`
+        : `<div class="ts-empty"><div class="ts-empty-ico">⚡</div><h3>NO SKILLS READY</h3><p>Install a tool first. Each tool folder’s skills will appear here grouped by tool, and JARVIS will use them when needed.</p></div>`;
     } else {
       body = tools.length ? `<div class="ts-list">${tools.map(renderCard).join('')}</div>`
         : `<div class="ts-empty"><div class="ts-empty-ico">🧩</div><h3>${online ? 'NO TOOLS PUBLISHED YET' : 'TOOL STORE OFFLINE'}</h3><p>${online ? 'New tools will appear here automatically when published. No app update needed.' : 'Open TOOLS with internet connected to load the public catalog.'}</p></div>`;
@@ -448,6 +514,13 @@ export const ToolServer = {
   bind(rootEl, rerender, toast) {
     const wrap = rootEl?.querySelector('.ts-wrap');
     if (!wrap) return;
+    state._notify = rerender;
+    // Check installed tools against Drive at most once a minute (never clears state offline).
+    const now = Date.now();
+    if (!state._lastVerify || (now - state._lastVerify) > 60000) {
+      state._lastVerify = now;
+      this.verifyInstalled().then(changed => { if (changed) rerender(); }).catch(() => {});
+    }
     wrap.addEventListener('click', async (e) => {
       const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-install], [data-ts-rm]');
       if (!btn) return;
@@ -483,7 +556,19 @@ export const ToolServer = {
         return;
       }
       const rmId = btn.dataset.tsRm;
-      if (rmId) { this.removeInstalled(rmId); rerender(); if (toast) toast('Removed from installed list. Drive files kept.'); }
+      if (rmId) {
+        if (state._confirmRemove !== rmId) {
+          state._confirmRemove = rmId;
+          rerender();
+          if (toast) toast('Tap REMOVE again to confirm. Drive files will be kept.', 3500);
+          setTimeout(() => { if (state._confirmRemove === rmId) { state._confirmRemove = null; try { rerender(); } catch {} } }, 5000);
+          return;
+        }
+        state._confirmRemove = null;
+        this.removeInstalled(rmId);
+        rerender();
+        if (toast) toast('Removed from installed list. Drive files kept.');
+      }
     });
   }
 };

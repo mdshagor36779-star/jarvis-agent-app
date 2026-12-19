@@ -1199,3 +1199,8 @@ html.kb-open .auth-aurora, html.kb-open .rain-bg { display: none !important; }
 .ts-progress-bar{height:100%;background:linear-gradient(90deg,#19c8ff,#4ef0a8);width:0%;transition:width .2s ease}
 .ts-actions{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .tool-btn[disabled]{opacity:.6;pointer-events:none}
+
+/* Tool store: skills grouped by tool folder */
+.ts-skill-groups{display:flex;flex-direction:column;gap:14px}
+.ts-skill-group-head{display:flex;align-items:center;gap:8px;font-size:12px;font-weight:700;letter-spacing:.04em;color:#bfe9f8;padding:8px 10px;border-radius:10px;background:rgba(25,200,255,.08);border:1px solid rgba(25,200,255,.16)}
+.ts-skill-group-head small{margin-left:auto;color:#7aa6bd;font-weight:500}

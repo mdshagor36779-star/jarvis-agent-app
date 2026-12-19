@@ -4,10 +4,10 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-18-13';
-import { Vault } from './vault.js?v=2026-12-18-13';
-import { Drive } from './drive.js?v=2026-12-18-13';
-import { ToolServer } from './tool-server.js?v=2026-12-18-13';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-18-14';
+import { Vault } from './vault.js?v=2026-12-18-14';
+import { Drive } from './drive.js?v=2026-12-18-14';
+import { ToolServer } from './tool-server.js?v=2026-12-18-14';
 
 // Tells the app to back the vault up to the account after a change.
 // Also mirrors to Google Drive (JARVIS STORAGE) when connected.
@@ -30,6 +30,30 @@ const notifyVault = (path, content) => {
     }
   } catch {}
 };
+
+// Session cache for installed skill bundles (raw public / Drive) so repeated
+// skill reads do not re-download the same JSON on every turn.
+const _skillBundleCache = new Map();
+
+function installedToolSpecs() {
+  const out = [];
+  try {
+    const installed = ToolServer.getInstalled?.() || {};
+    for (const t of Object.values(installed)) {
+      if (t.status !== 'installed') continue;
+      const d = t.aiDeclaration;
+      if (!d || !d.name) continue;
+      out.push({
+        name: String(d.name).trim(),
+        description: String(d.description || `Use installed tool ${t.name}`).trim(),
+        parameters: d.parameters && typeof d.parameters === 'object'
+          ? d.parameters
+          : { type: 'object', properties: { request: { type: 'string', description: 'User request' } }, required: ['request'] },
+      });
+    }
+  } catch {}
+  return out;
+}
 
 const TOOL_SPECS = [
   {
@@ -195,7 +219,8 @@ const TOOL_SPECS = [
 ];
 
 export function getInteractionsTools(includeSearch = true) {
-  const list = TOOL_SPECS.map(t => ({
+  const specs = [...TOOL_SPECS, ...installedToolSpecs()];
+  const list = specs.map(t => ({
     type: 'function',
     name: t.name,
     description: t.description,
@@ -208,9 +233,10 @@ export function getInteractionsTools(includeSearch = true) {
 }
 
 export function getLiveTools(includeSearch = true) {
+  const specs = [...TOOL_SPECS, ...installedToolSpecs()];
   const list = [
     {
-      functionDeclarations: TOOL_SPECS.map(t => ({
+      functionDeclarations: specs.map(t => ({
         name: t.name,
         description: t.description,
         parameters: t.parameters,
@@ -225,9 +251,10 @@ export function getLiveTools(includeSearch = true) {
 }
 
 export function getGenerateContentTools(includeSearch = true) {
+  const specs = [...TOOL_SPECS, ...installedToolSpecs()];
   const list = [
     {
-      functionDeclarations: TOOL_SPECS.map(t => ({
+      functionDeclarations: specs.map(t => ({
         name: t.name,
         description: t.description,
         parameters: t.parameters,
@@ -438,64 +465,112 @@ export async function executeTool(name, args = {}, hooks = {}) {
         const toolId = String(args.tool_id || '').trim();
         const file = String(args.file || '').trim().replace(/^\/+/, '');
         if (!toolId || !file) throw new Error('tool_id and file are required');
-        const installed = (ToolServer.getInstalled?.() || {})[toolId];
-        // Public raw fallback first for known public tool files (works without Drive auth and without ZIP extraction).
+        const wanted = file.toLowerCase();
         const rawBase = 'https://raw.githubusercontent.com/mdshagor36779-star/jarvis-tools-server/main/tools/' + encodeURIComponent(toolId) + '/';
-        const rawName = (file === 'manifest.json' || file === 'skill-index.json' || file === 'router-skill.md' || file === 'skills-bundle.json')
-          ? file
-          : (file.endsWith('.md') ? file : '');
-        if (rawName) {
+
+        // 1) Known single files (manifest/index/router/bundle) come straight from public raw.
+        const single = ['manifest.json', 'skill-index.json', 'router-skill.md', 'skills-bundle.json', 'upstream-license', 'upstream-notice'];
+        if (single.includes(wanted)) {
+          const name = wanted === 'upstream-license' ? 'UPSTREAM-LICENSE' : wanted === 'upstream-notice' ? 'UPSTREAM-NOTICE' : wanted;
           try {
-            const res = await fetch(rawBase + rawName.split('/').map(encodeURIComponent).join('/'), { cache: 'no-store' });
-            if (res.ok) {
-              const text = await res.text();
-              result = { tool_id: toolId, file: rawName, source: 'public_raw', text: String(text || '').slice(0, 120000) };
-              break;
-            }
+            const res = await fetch(rawBase + name, { cache: 'no-store' });
+            if (res.ok) { result = { tool_id: toolId, file: name, source: 'public_raw', text: String(await res.text() || '').slice(0, 120000) }; break; }
           } catch {}
         }
+
+        // 2) A specific SKILL.md: load the bundle from installed Drive first, else public raw.
+        const isSkillRequest = wanted.endsWith('skill.md') || wanted.endsWith('.md') || !wanted.includes('.');
+        if (isSkillRequest) {
+          let bundle = null;
+          let source = '';
+          try {
+            if (Drive.connected()) {
+              const folderId = await Drive.ensureSubfolder(`Tools/${toolId}`); // returns ID string
+              const items = await Drive.list(folderId, { force: false }) || [];
+              const bf = items.find(x => !x.dir && x.name.toLowerCase() === 'skills-bundle.json');
+              if (bf) {
+                const txt = await Drive.readText(bf.id);
+                bundle = JSON.parse(txt || '{}');
+                source = 'drive_bundle';
+              }
+            }
+          } catch {}
+          if (!bundle && _skillBundleCache.has(toolId)) { bundle = _skillBundleCache.get(toolId); source = 'session_cache'; }
+          if (!bundle) {
+            try {
+              const res = await fetch(rawBase + 'skills-bundle.json', { cache: 'no-store' });
+              if (res.ok) {
+                bundle = await res.json();
+                _skillBundleCache.set(toolId, bundle);
+                source = 'public_raw_bundle';
+              }
+            } catch {}
+          }
+          if (bundle && bundle.files && typeof bundle.files === 'object') {
+            const keys = Object.keys(bundle.files);
+            // Match by full path, trailing path, folder name, or bare skill name.
+            const bare = wanted.replace(/^.*\//, '').replace(/skill\.md$/, '').replace(/\.md$/, '').trim();
+            const key = keys.find(k => k.toLowerCase() === wanted)
+              || keys.find(k => k.toLowerCase().endsWith('/' + wanted))
+              || keys.find(k => k.toLowerCase().includes('/' + bare + '/'))
+              || keys.find(k => k.toLowerCase().includes(bare))
+              || keys.find(k => k.toLowerCase() === 'router/skill.md');
+            if (key) { result = { tool_id: toolId, file: key, source, text: String(bundle.files[key] || '').slice(0, 120000) }; break; }
+            result = { tool_id: toolId, source, error: `Skill not found: ${file}.`, available: keys.slice(0, 120) };
+            break;
+          }
+        }
+
+        // 3) Plain file inside the installed tool folder (uses ID string correctly).
         if (!Drive.connected()) throw new Error('Google Drive is not connected. Connect JARVIS STORAGE first.');
-        const folder = await Drive.ensureSubfolder(`Tools/${toolId}`);
-        // If asking for a specific SKILL.md, try bundle json in Drive/root raw.
-        if (file.toLowerCase().endsWith('skill.md')) {
-          try {
-            const items0 = await Drive.list(folder.id, { force: false });
-            const bundle = (items0 || []).find(x => !x.dir && x.name.toLowerCase() === 'skills-bundle.json');
-            if (bundle) {
-              const btxt = await Drive.readText(bundle.id);
-              const bj = JSON.parse(btxt || '{}');
-              const key = Object.keys(bj.files || {}).find(k => k.toLowerCase() === file.toLowerCase() || k.toLowerCase().endsWith('/' + file.toLowerCase()) || k.toLowerCase().endsWith(file.toLowerCase()));
-              if (key) { result = { tool_id: toolId, file: key, source: 'drive_bundle', text: String(bj.files[key] || '').slice(0, 120000) }; break; }
-            }
-          } catch {}
+        let folderId = await Drive.ensureSubfolder(`Tools/${toolId}`);
+        const parts = file.split('/').filter(Boolean).slice(0, -1);
+        for (const seg of parts) {
+          const list = await Drive.list(folderId, { force: false }) || [];
+          const next = list.find(x => x.dir && x.name.toLowerCase() === seg.toLowerCase());
+          if (!next) throw new Error(`Folder not found: ${seg}`);
+          folderId = next.id;
         }
-        // support nested path by walking segments
-        let current = folder;
-        const parts = file.split('/').filter(Boolean);
-        for (let i = 0; i < parts.length - 1; i++) {
-          const seg = parts[i];
-          const list = await Drive.list(current.id, { force: false });
-          const next = (list || []).find(x => x.dir && x.name.toLowerCase() === seg.toLowerCase());
-          if (!next) throw new Error(`Folder not found: ${parts.slice(0, i + 1).join('/')}`);
-          current = { id: next.id };
-        }
-        const leaf = parts[parts.length - 1];
-        const items = await Drive.list(current.id, { force: false });
-        const found = (items || []).find(x => !x.dir && x.name.toLowerCase() === leaf.toLowerCase());
-        if (!found) {
-          const alt = (items || []).find(x => !x.dir && x.name.toLowerCase().includes(leaf.toLowerCase()));
-          if (!alt) throw new Error(`File not found: ${file}. Available: ${(items||[]).filter(x=>!x.dir).slice(0,30).map(x=>x.name).join(', ')}`);
-          const text = await Drive.readText(alt.id);
-          result = { tool_id: toolId, file: alt.name, source: 'drive', text: String(text || '').slice(0, 120000) };
-          break;
-        }
+        const leaf = parts.length ? file.split('/').filter(Boolean).slice(-1)[0] : file;
+        const items = await Drive.list(folderId, { force: false }) || [];
+        const found = items.find(x => !x.dir && x.name.toLowerCase() === leaf.toLowerCase())
+          || items.find(x => !x.dir && x.name.toLowerCase().includes(leaf.toLowerCase()));
+        if (!found) throw new Error(`File not found: ${file}. Available: ${items.filter(x => !x.dir).slice(0, 30).map(x => x.name).join(', ')}`);
         const text = await Drive.readText(found.id);
         result = { tool_id: toolId, file: found.name, source: 'drive', path: `JARVIS STORAGE/Tools/${toolId}/${file}`, text: String(text || '').slice(0, 120000) };
         break;
       }
 
-      default:
+      default: {
+        // Installed tools register their own aiDeclaration (e.g. game_build_skill).
+        const installedSpec = installedToolSpecs().find(s => s.name === name);
+        if (installedSpec) {
+          const toolId = Object.values(ToolServer.getInstalled?.() || {}).find(t => t.aiDeclaration?.name === name && t.status === 'installed')?.id;
+          if (!toolId) throw new Error(`Tool ${name} is not installed.`);
+          const request = String(args.request || args.task || args.query || JSON.stringify(args)).trim();
+          const res = await executeTool('read_tool_skill', { tool_id: toolId, file: args.skill || args.engine || 'router-skill.md' }, hooks);
+          const routerText = res?.text || '';
+          const skillName = args.skill || '';
+          let skillText = '';
+          if (skillName) {
+            const sr = await executeTool('read_tool_skill', { tool_id: toolId, file: skillName }, hooks);
+            skillText = sr?.text || '';
+          }
+          result = {
+            tool: name,
+            toolId,
+            request,
+            engine: args.engine || null,
+            skill: skillName || null,
+            source: res?.source || null,
+            instructions: routerText.slice(0, 18000),
+            skillInstructions: skillText.slice(0, 18000),
+            note: 'Apply these installed skill instructions to the user request. If a more specific skill is needed, call read_tool_skill with its name.',
+          };
+          break;
+        }
         throw new Error('Unknown tool: ' + name);
+      }
     }
   } catch (err) {
     ok = false;

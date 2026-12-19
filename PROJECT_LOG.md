@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-18-13` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-18-14` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -42,12 +42,12 @@
 
 ## 3. Chronological Update & Bug-Fix History
 
-### 2026-12-18 — `2026-12-18-13` (Final app fixes: real skill reading, auto catalog sync, Drive restore)
-- Tool install now downloads all tool files fully before touching Drive, preventing empty/partial folder creation on failure.
-- Added `skills-bundle.json` (83 SKILL.md files) to public Game Build Skill catalog, and `read_tool_skill` can read individual skills from public raw or installed Drive bundle (no ZIP extraction needed).
-- TOOLS panel always syncs public catalog with or without token on open; new tools show up without app update.
-- Storage open now attempts silent Drive session restore, and folder structure reuse avoids unnecessary re-create/loading delays.
-- Added stable `Drive.readText()` for skill/tool files. Build stamp bumped to `2026-12-18-13`; APK rebuilt and newest kept in `/sdcard/Download`.
+### 2026-12-18 — `2026-12-18-14` (Final tool-store fix: real install folder, real skill use, no fake installed state)
+- Fixed critical install bug: `Drive.ensureSubfolder()` returns a folder ID string, but install code used `folder.id`; this could save tool files in wrong place / break real install. Now files are saved into the actual `JARVIS STORAGE/Tools/<tool-id>/` folder.
+- Install is real only after download+Drive save+manifest+skill index succeed; failed/partial install shows retry/reinstall (no fake installed state). Legacy wrong `fast-game-tool` install is auto-marked for reinstall.
+- Skills are grouped by tool in SKILLS tab. `read_tool_skill` reads from installed Drive bundle first, then public raw bundle, with smart skill-name matching.
+- Installed tool declaration (`game_build_skill`) is registered to Gemini/tool engine so JARVIS can load and use the skill instructions on demand. Live/chat prompt also gets installed tool block.
+- TOOLS catalog sync stays public (no token required), Drive session restore on STORAGE open improved, and cache/build stamp bumped to `2026-12-18-14`.
 
 ## 3. Chronological Update & Bug-Fix History
 

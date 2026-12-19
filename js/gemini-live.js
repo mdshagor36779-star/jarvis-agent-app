@@ -5,10 +5,19 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-13';
-import { AudioEngine } from './audio.js?v=2026-12-18-13';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-18-13';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-18-13';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-14';
+import { AudioEngine } from './audio.js?v=2026-12-18-14';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-18-14';
+import { ToolServer } from './tool-server.js?v=2026-12-18-14';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-18-14';
+
+// Installed tool skills are exposed to live voice/chat the same way as the text engine.
+function installedToolBlock(maxChars = 9000) {
+  try {
+    const text = ToolServer.buildSkillPromptBlock?.() || '';
+    return text ? '\n' + String(text).slice(0, maxChars) : '';
+  } catch { return ''; }
+}
 
 const WS_ENDPOINT = 'wss://generativelanguage.googleapis.com/ws/google.ai.generativelanguage.v1beta.GenerativeService.BidiGenerateContent';
 const SETUP_TIMEOUT_MS = 7000;
@@ -122,7 +131,7 @@ function buildLiveInstruction() {
     ? '\nKnown user memories:\n' + mems.slice(0, 12).map(m => `- ${m.key}: ${m.value}`).join('\n')
     : '';
 
-  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak naturally and clearly. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences. Detail only when the user asks. No long greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule} ${userRule}\nGREETING RULE: If user says hello/hi/hey/হ্যালো/হাই, reply with hello/hi in the same language. Never reply with "নমস্কার".\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS / MYRAA / ARLO / FINN), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools (Storage has mobile files and Google Drive), user name/title setting, and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}`;
+  return `${mode.prompt}\nYou are in LIVE VOICE CALL mode. Speak naturally and clearly. Reply length: a greeting or small talk gets one short friendly sentence (never a single echoed word); a normal answer is one or two short sentences. Detail only when the user asks. No long greeting, no filler, no follow-up questions. Never read lists or markdown aloud. ${langRule} ${userRule}\nGREETING RULE: If user says hello/hi/hey/হ্যালো/হাই, reply with hello/hi in the same language. Never reply with "নমস্কার".\nAPP KNOWLEDGE: you run inside this JARVIS app and know its settings: models, voice persona (JARVIS / MYRAA / ARLO / FINN), language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage tools (Storage has mobile files and Google Drive), user name/title setting, and the telemetry cards. Explain them accurately and briefly.\nIf a spoken word is unclear, ask a one-line clarification instead of guessing. Never invent facts. Stay on the user's task. Current local time: ${new Date().toString()}.${memBlock}${installedToolBlock()}`;
 }
 
 function buildChatInstruction() {
@@ -149,7 +158,7 @@ Greeting rule: for hello/hi/hey/হ্যালো/হাই reply with hello/hi
 The reply is spoken aloud at the same time, so write clean, natural sentences (no markdown tables, no code blocks in normal answers).
 APP KNOWLEDGE: you run inside this JARVIS app and know its settings and tools (models, JARVIS/MYRAA/ARLO/FINN voices, language lock, auto-speak, speech recognition, Google Search, cloud sync, tasks and memory, Terminal/Browser/Storage, user name/title setting, telemetry cards). Explain them accurately and briefly; never claim a feature that is not real.
 ${langRule} ${userRule}
-Current local time: ${new Date().toString()}.${memBlock}`;
+Current local time: ${new Date().toString()}.${memBlock}${installedToolBlock()}`;
 }
 
 async function resolveLiveModel(preferred) {
