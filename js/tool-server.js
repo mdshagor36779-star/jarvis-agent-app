@@ -4,8 +4,8 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-19-15';
-import { Drive } from './drive.js?v=2026-12-19-15';
+import { Store } from './store.js?v=2026-12-19-16';
+import { Drive } from './drive.js?v=2026-12-19-16';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
@@ -82,9 +82,17 @@ const state = {
   showConfig: false,
   activeDownloadId: null,
   progress: null, // {id,name,pct,text}
+  failed: {}, // toolId -> short error (NOT an installed record)
   _notify: null, // set by bind() so progress can repaint live
   _lastNotify: 0,
 };
+
+function etaLabel(bytes) {
+  // Rough on-device estimate: ~1 MB/s download + a few seconds to save in Drive.
+  const mb = (Number(bytes) || 0) / (1024 * 1024);
+  const sec = Math.max(3, Math.ceil(mb) + 3);
+  return `~${sec}s`;
+}
 
 function migrateInstalled(map) {
   const out = (map && typeof map === 'object') ? { ...map } : {};
@@ -148,12 +156,21 @@ async function fetchJson(url, { token = '', timeoutMs = 15000 } = {}) {
 
 async function fetchBufferWithFallback(file, repo, token, onProgress) {
   const sources = [];
-  const rel = rawUrl(repo, file.path || file.name);
-  // raw.githubusercontent is CORS-friendly for public repo; prefer it first for reliability in WebView/APK.
-  sources.push({ url: rel, useToken: false, kind: 'raw' });
-  if (file.releaseAssetUrl) sources.push({ url: file.releaseAssetUrl, useToken: sameGitHubRepoHost(file.releaseAssetUrl, repo), kind: 'release' });
-  if (file.rawUrl && file.rawUrl !== rel) sources.push({ url: file.rawUrl, useToken: false, kind: 'raw' });
-  if (file.downloadUrl) sources.push({ url: file.downloadUrl, useToken: sameGitHubRepoHost(file.downloadUrl, repo), kind: 'api' });
+  const name = String(file.name || '').trim();
+  // Prefer the explicit rawUrl from the catalog. If absent, build it from repo +
+  // the FILENAME only (never from file.path, which already contains tools/<id>/
+  // and would produce a doubled/broken path -> "file not found").
+  const built = name ? rawUrl(repo, name) : '';
+  const seen = new Set();
+  const add = (url, kind, useToken) => {
+    if (!url || seen.has(url)) return;
+    seen.add(url);
+    sources.push({ url, kind, useToken: !!useToken });
+  };
+  if (file.rawUrl) add(file.rawUrl, 'raw', false);
+  add(built, 'raw', false);
+  if (file.releaseAssetUrl) add(file.releaseAssetUrl, 'release', sameGitHubRepoHost(file.releaseAssetUrl, repo));
+  if (file.downloadUrl) add(file.downloadUrl, 'api', sameGitHubRepoHost(file.downloadUrl, repo));
 
   let lastErr = null;
   for (const src of sources) {
@@ -249,11 +266,10 @@ export const ToolServer = {
 
     state.activeDownloadId = toolId;
     state.error = '';
-    state.progress = { id: toolId, name: tool.name, pct: 0, text: 'Preparing install…' };
-
-    const previous = state.installed[toolId] || null;
-    state.installed[toolId] = { ...(previous || {}), id: tool.id, name: tool.name, version: tool.version, status: 'installing', installedAt: nowIso(), error: '' };
-    persistInstalled();
+    // Progress is transient UI only. Never write an "installing"/"error" entry
+    // into the installed list — DOWNLOADED must show real installs only.
+    delete state.failed[toolId];
+    state.progress = { id: toolId, name: tool.name, pct: 0, text: 'Downloading…' };
 
     const files = Array.isArray(tool.files) ? tool.files : [];
     if (!files.length) throw new Error('Tool has no downloadable files.');
@@ -274,17 +290,26 @@ export const ToolServer = {
 
     try {
       // Download all files first (no Drive folder/files created before real download succeeds).
+      // Large ZIP archives are OPTIONAL: the actual skill text lives in
+      // skills-bundle.json, so a slow/failed 6 MB archive must not break install.
       const downloaded = [];
+      const optionalSkipped = [];
       for (const file of files) {
         const fname = String(file.name || file.path?.split('/').pop() || 'file.bin');
+        const optional = /\.zip$/i.test(fname) || (Number(file.sizeBytes) || 0) > 2 * 1024 * 1024;
         bump(`Downloading ${fname}…`, 0);
-        const dl = await fetchBufferWithFallback(file, repo, token, (received, total) => {
-          const frac = total ? Math.min(1, received / total) : 0.2;
-          bump(`Downloading ${fname} (${fmtSize(received)}${total ? ` / ${fmtSize(total)}` : ''})`, frac * 0.75);
-        });
-        downloaded.push({ file, fname, dl });
+        try {
+          const dl = await fetchBufferWithFallback(file, repo, token, (received, total) => {
+            const frac = total ? Math.min(1, received / total) : 0.2;
+            bump(`Downloading ${fname} (${fmtSize(received)}${total ? ` / ${fmtSize(total)}` : ''})`, frac * 0.75);
+          });
+          downloaded.push({ file, fname, dl });
+          bump(`Downloaded ${fname}`, 0);
+        } catch (e) {
+          if (!optional) throw e;
+          optionalSkipped.push(fname);
+        }
         doneFiles += 1;
-        bump(`Downloaded ${fname}`, 0);
       }
 
       bump('Checking Google Drive…', 0);
@@ -348,18 +373,16 @@ export const ToolServer = {
       state.statusNote = `${tool.name} installed. Skills are ready to use.`;
       return record;
     } catch (err) {
-      const msg = String(err?.message || err);
-      state.installed[toolId] = {
-        ...(state.installed[toolId] || {}),
-        id: tool.id, name: tool.name, version: tool.version,
-        status: 'error',
-        error: msg,
-        installedAt: state.installed[toolId]?.installedAt || nowIso(),
-        driveFolderPath: `JARVIS STORAGE/Tools/${tool.id}`,
-      };
-      persistInstalled();
-      state.error = `Install failed: ${msg}`;
-      state.progress = { id: toolId, name: tool.name, pct: 0, text: `Install failed: ${msg}` };
+      const raw = String(err?.message || err);
+      // Keep error text short and human (strip HTTP jargon for the UI).
+      const msg = /404|not found/i.test(raw) ? 'File not found on server'
+        : /401|403|expired|session/i.test(raw) ? 'Drive session expired'
+        : /429|500|502|503/i.test(raw) ? 'Server busy, try again'
+        : /fetch|network|timeout|abort/i.test(raw) ? 'Network error'
+        : raw.slice(0, 60);
+      state.failed[toolId] = msg;
+      state.error = `Install failed · ${msg}`;
+      state.progress = null;
       throw err;
     } finally {
       state.activeDownloadId = null;
@@ -416,10 +439,11 @@ export const ToolServer = {
   removeInstalled(toolId) { this.uninstall(toolId); },
 
   renderHtml() {
-    const { repo } = getCfg();
     const registry = state.registry;
     const tools = Array.isArray(registry?.tools) ? registry.tools : [];
-    const installedList = getInstalledList();
+    // DOWNLOADED / SKILLS show only genuinely installed tools, never a download
+    // or failed attempt.
+    const installedList = getInstalledList().filter(t => t.status === 'installed');
     const skillsList = getInstalledSkills();
     const online = !!registry;
     const driveReady = Drive.connected();
@@ -428,22 +452,24 @@ export const ToolServer = {
       const inst = state.installed[t.id];
       const isInstalled = inst?.status === 'installed';
       const isInstalling = state.activeDownloadId === t.id;
-      const isError = inst?.status === 'error' || inst?.status === 'needs_reinstall';
+      const err = state.failed[t.id] || (inst?.status === 'needs_reinstall' ? (inst.error || 'Reinstall needed') : '');
+      const isError = !isInstalled && !!err;
       const pct = (state.progress?.id === t.id) ? state.progress.pct : (isInstalled ? 100 : 0);
       const statusText = isInstalling ? (state.progress?.text || 'Installing…')
-        : isInstalled ? `Installed ✓ · ${inst.skillCount || (inst.skills||[]).length || 0} skills`
-        : isError ? `Reinstall needed · ${inst.error || 'Retry'}`
-        : `${t.skillCount || (t.skills||[]).length || 0} skills`;
-      const btnLabel = isInstalling ? `INSTALLING ${pct}%` : isInstalled ? 'INSTALLED ✓' : isError ? 'REINSTALL' : 'INSTALL';
+        : isInstalled ? `Ready · ${inst.skillCount || (inst.skills||[]).length || 0} skills`
+        : isError ? err
+        : `${fmtSize(t.sizeBytes)} · ${etaLabel(t.sizeBytes)}`;
+      const btnLabel = isInstalling ? `${pct}%` : isInstalled ? 'INSTALLED ✓' : isError ? 'RETRY' : 'INSTALL';
+      const shortDesc = String(t.description || '').split(/[.:]/)[0].trim().slice(0, 64) || 'Tool pack';
       return `
         <div class="ts-card ${isInstalled ? 'installed' : ''}">
           <div class="ts-logo">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`}</div>
           <div class="ts-meta">
             <b>${esc(t.name)}</b>
-            <small>${esc(t.description || 'No description')}</small>
-            <div class="ts-tags"><span>v${esc(t.version)}</span><span>${esc(fmtSize(t.sizeBytes))}</span><span>${esc(t.category || 'Tool')}</span></div>
+            <small>${esc(shortDesc)}</small>
+            <div class="ts-tags"><span>${esc(fmtSize(t.sizeBytes))}</span><span>${esc(etaLabel(t.sizeBytes))}</span><span>${inst && isInstalled ? `${inst.skillCount || (inst.skills||[]).length || 0} skills` : `${t.skillCount || (t.skills||[]).length || 0} skills`}</span></div>
             <div class="ts-status ${isError ? 'bad' : (isInstalled ? 'ok' : '')}">${esc(statusText)}</div>
-            ${(isInstalling || isError) ? `<div class="ts-progress"><div class="ts-progress-bar" style="width:${pct}%"></div></div>` : ''}
+            ${isInstalling ? `<div class="ts-progress"><div class="ts-progress-bar" style="width:${pct}%"></div></div>` : ''}
           </div>
           <button type="button" class="tool-btn ${isInstalled ? '' : 'primary'}" data-ts-install="${esc(t.id)}" ${isInstalling ? 'disabled' : ''}>${btnLabel}</button>
         </div>`;
@@ -454,11 +480,10 @@ export const ToolServer = {
         <div class="ts-logo">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`}</div>
         <div class="ts-meta">
           <b>${esc(t.name)}</b>
-          <small>${esc(t.status === 'installed' ? (t.driveFolderPath || 'Saved to Google Drive') : (t.error || 'Install incomplete'))}</small>
-          <div class="ts-tags"><span>v${esc(t.version || '1.0.0')}</span><span>${esc(String(t.skillCount || (t.skills||[]).length || 0))} skills</span><span>${t.status === 'installed' ? 'READY' : 'INCOMPLETE'}</span></div>
+          <small>${esc(t.driveFolderPath || 'Saved to Google Drive')}</small>
+          <div class="ts-tags"><span>v${esc(t.version || '1.0.0')}</span><span>${esc(String(t.skillCount || (t.skills||[]).length || 0))} skills</span><span>READY</span></div>
         </div>
         <div class="ts-actions">
-          ${t.status !== 'installed' ? `<button type="button" class="tool-btn primary" data-ts-install="${esc(t.id)}">REINSTALL</button>` : ''}
           <button type="button" class="tool-btn ${state._confirmRemove === t.id ? 'primary' : ''}" data-ts-rm="${esc(t.id)}">${state._confirmRemove === t.id ? 'CONFIRM REMOVE' : 'REMOVE'}</button>
         </div>
       </div>`;
@@ -495,17 +520,8 @@ export const ToolServer = {
         </div>
         <div class="ts-bar">
           <span class="ts-dot ${online ? 'on' : ''}"></span>
-          <span class="ts-bar-txt">${state.loading ? 'Syncing catalog…' : (online ? 'Public Store Online' : 'Store Offline')} · Drive ${driveReady ? 'Connected' : 'Not connected'}</span>
-          <button type="button" class="tool-btn" data-ts="config">${state.showConfig ? 'CLOSE' : 'ACCESS'}</button>
+          <span class="ts-bar-txt">${state.loading ? 'Syncing…' : (online ? 'Store Online' : 'Store Offline')} · Drive ${driveReady ? 'Connected' : 'Not connected'}</span>
         </div>
-        ${state.showConfig ? `
-          <div class="ts-cfg">
-            <label class="ts-lbl" for="tsRepoIn">Tool Server Repository</label>
-            <input id="tsRepoIn" type="text" value="${esc(repo)}" placeholder="owner/jarvis-tools-server" autocapitalize="none" spellcheck="false">
-            <label class="ts-lbl" for="tsTokenIn" style="margin-top:10px">GitHub Token (optional)</label>
-            <input id="tsTokenIn" type="password" value="" placeholder="Only for higher rate limit" autocomplete="off" autocapitalize="none" spellcheck="false">
-            <div class="tool-actions" style="margin:10px 0 0"><button type="button" class="tool-btn primary" data-ts="save-cfg">SAVE &amp; SYNC</button></div>
-          </div>` : ''}
         ${state.error ? `<div class="ts-banner bad">${esc(state.error)}</div>` : (state.statusNote ? `<div class="ts-banner ok">${esc(state.statusNote)}</div>` : '')}
         ${body}
       </div>`;
@@ -525,18 +541,6 @@ export const ToolServer = {
       const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-install], [data-ts-rm]');
       if (!btn) return;
       if (btn.dataset.tsSlot) { state.slot = btn.dataset.tsSlot; rerender(); return; }
-      const act = btn.dataset.ts;
-      if (act === 'config') { state.showConfig = !state.showConfig; rerender(); return; }
-      if (act === 'save-cfg') {
-        const repoVal = wrap.querySelector('#tsRepoIn')?.value?.trim() || DEFAULT_REPO;
-        const tokVal = wrap.querySelector('#tsTokenIn')?.value?.trim() || '';
-        Store.saveSettings({ ghToolRepo: repoVal, ghToolToken: tokVal });
-        await this.syncRegistry();
-        if (!state.error) state.showConfig = false;
-        rerender();
-        if (toast) toast(state.error || 'Tool store synced.');
-        return;
-      }
       const installId = btn.dataset.tsInstall;
       if (installId) {
         if (state.activeDownloadId) return;
@@ -551,7 +555,7 @@ export const ToolServer = {
           if (toast) toast(`${tool?.name || 'Tool'} installed and ready.`);
         } catch (err) {
           rerender();
-          if (toast) toast(err?.message || 'Install failed', 4500);
+          if (toast) toast(state.failed[installId] || 'Install failed', 4500);
         }
         return;
       }
