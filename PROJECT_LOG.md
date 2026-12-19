@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-19-16` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-19-17` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,12 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-19 — `2026-12-19-17` (STORAGE: hide index files, tap-to-open files)
+- App-generated index records (`skill-index.json`, `_index.json`, and `index.json` inside Tools) are hidden from the JARVIS STORAGE file list — no more clutter in the tool folder.
+- Tapping a file now opens it directly into the inline preview (previously it only opened an options menu). The ⋯ button still opens the action menu; long-press still works.
+- File open made robust: shared `openPreviewForDrive()` handles text/images/extensionless files, catches errors with a clear toast, and scrolls the preview into view so its content is actually visible.
+- Build stamp bumped to `2026-12-19-17`.
 
 ### 2026-12-19 — `2026-12-19-16` (Tool store: real install only, no fake states, compact UI)
 - Fixed the "file not found" install failure: download URL was built from `file.path` (already `tools/<id>/...`) causing a doubled/broken path. Now uses the catalog `rawUrl` / filename directly; all catalog files verified HTTP 200.

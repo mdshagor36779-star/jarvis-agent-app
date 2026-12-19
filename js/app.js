@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-19-16';
-import { AudioEngine } from './audio.js?v=2026-12-19-16';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-16';
-import { LiveTts } from './live-tts.js?v=2026-12-19-16';
+} from './store.js?v=2026-12-19-17';
+import { AudioEngine } from './audio.js?v=2026-12-19-17';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-17';
+import { LiveTts } from './live-tts.js?v=2026-12-19-17';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-19-16';
-import { HUD } from './hud.js?v=2026-12-19-16';
-import { Auth } from './auth.js?v=2026-12-19-16';
-import { VoiceID } from './voice-id.js?v=2026-12-19-16';
-import { Vault, formatBytes } from './vault.js?v=2026-12-19-16';
-import { Drive } from './drive.js?v=2026-12-19-16';
-import { ToolServer } from './tool-server.js?v=2026-12-19-16';
+} from './gemini-engine.js?v=2026-12-19-17';
+import { HUD } from './hud.js?v=2026-12-19-17';
+import { Auth } from './auth.js?v=2026-12-19-17';
+import { VoiceID } from './voice-id.js?v=2026-12-19-17';
+import { Vault, formatBytes } from './vault.js?v=2026-12-19-17';
+import { Drive } from './drive.js?v=2026-12-19-17';
+import { ToolServer } from './tool-server.js?v=2026-12-19-17';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2901,7 +2901,14 @@ function init() {
     const connected = Drive.connected();
     if (!connected) return renderDrivePanel();
 
-    const entries = fmSorted(fm.driveFiles);
+    // App-generated index records are internal — never clutter the STORAGE view.
+    const inTools = (fm.drivePath || []).some(p => /^tools$/i.test(String(p.name || '')));
+    const entries = fmSorted(fm.driveFiles).filter(f => {
+      const n = String(f.name || '').toLowerCase();
+      if (n === 'skill-index.json' || n === '_index.json') return false;
+      if (n === 'index.json' && inTools) return false;
+      return true;
+    });
     const rows = entries.length ? entries.map(f => renderFmRow(
       `data-fm-drive="${escapeHtml(f.id)}" data-fm-drive-name="${escapeHtml(f.name)}" data-fm-dir="${f.dir ? 1 : 0}" data-fm-mime="${escapeHtml(f.mimeType || '')}" data-fm-size="${Number(f.size||0)}"`,
       f.dir,
@@ -3605,6 +3612,39 @@ function init() {
   }, { passive: true });
   ['pointerup','pointercancel','pointermove','scroll'].forEach(ev => $('toolBody')?.addEventListener(ev, _fmClearPress, { passive: true }));
 
+  // Open a Drive file directly into the inline preview. Used by both a plain
+  // tap on a file row and the menu's Open action, so files actually open.
+  const openPreviewForDrive = async (id, name, mime = '', size = 0) => {
+    const lower = String(name || '').toLowerCase();
+    const isImg = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lower) || /^image\//i.test(mime || '');
+    const isText = /\.(txt|md|markdown|json|js|ts|html?|css|xml|csv|log|py|java|kt|sh|yml|yaml|ini|cfg|conf|license|notice)$/i.test(lower)
+      || !/\./.test(lower)
+      || /text\/|json|javascript|xml|octet-stream/i.test(mime || '');
+    try {
+      if (isImg) {
+        const bytes = await Drive.downloadBytes(id);
+        const type = /svg/i.test(lower) ? 'image/svg+xml' : (mime || 'image/*');
+        fm.preview = { source: 'drive', path: id, name, imageUrl: URL.createObjectURL(new Blob([bytes], { type })) };
+      } else if (isText || (Number(size) || 0) <= 2 * 1024 * 1024) {
+        const text = await Drive.download(id);
+        fm.preview = { source: 'drive', path: id, name, text: String(text || '') };
+      } else {
+        toast('Use Save to device for this file type.');
+        return;
+      }
+    } catch (err) {
+      toast(err?.message || 'Could not open file.');
+      return;
+    }
+    fm.menu = null;
+    renderStorage();
+    // Preview renders below the list — scroll it into view so it is visible.
+    requestAnimationFrame(() => {
+      const head = document.querySelector('.fm-preview-head');
+      if (head?.scrollIntoView) { try { head.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); } catch { head.scrollIntoView(); } }
+    });
+  };
+
   $('toolBody')?.addEventListener('click', async (e) => {
     const t = e.target;
     // The ⋯ button lives inside a file row. Handle it before row navigation so
@@ -3729,16 +3769,7 @@ function init() {
           fm.menu = null;
           if (m.source === 'drive') {
             if (m.dir) { fm.drivePath = [...(fm.drivePath||[]), { id:m.id, name:m.name }]; loadDriveFolder(m.id, true); return; }
-            const isText = /\.(txt|md|json|js|ts|html|css|xml|csv|log|py|java|kt|sh|yml|yaml|ini)$/i.test(m.name);
-            const isImg = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(m.name);
-            if (isText) { const text = await Drive.download(m.id); fm.preview = { source:'drive', path:m.id, name:m.name, text }; renderStorage(); }
-            else if (isImg) {
-              const bytes = await Drive.downloadBytes(m.id);
-              const type = /svg/i.test(m.name) ? 'image/svg+xml' : (m.mime || 'image/*');
-              fm.preview = { source:'drive', path:m.id, name:m.name, imageUrl: URL.createObjectURL(new Blob([bytes], { type })) };
-              renderStorage();
-            }
-            else { toast('Use Save to device for this file type.'); renderStorage(); }
+            await openPreviewForDrive(m.id, m.name, m.mime, m.size);
             return;
           }
           if (m.source === 'jarvis') {
@@ -3856,8 +3887,8 @@ function init() {
         loadDriveFolder(id, true);
         return;
       }
-      fm.menu = { source:'drive', id, path:id, name, dir:false, mime:driveItem.dataset.fmMime||'', size:Number(driveItem.dataset.fmSize||0) };
-      renderStorage();
+      // Plain tap opens the file directly; the ⋯ button still opens options.
+      await openPreviewForDrive(id, name, driveItem.dataset.fmMime||'', Number(driveItem.dataset.fmSize||0));
       return;
     }
 
@@ -4372,7 +4403,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-19-16';
+    const SW_BUILD = '2026-12-19-17';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
