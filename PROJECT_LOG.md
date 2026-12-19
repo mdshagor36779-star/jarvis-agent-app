@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-19-18` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-19-19` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,13 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-19 — `2026-12-19-19` (Drive session survives update; no fake tools offline/new account)
+- Drive token is now cloud-backed (Firestore user settings) and restored on boot, so an app update / local data wipe no longer forces the user to sign in to JARVIS STORAGE again.
+- Drive disconnect and fresh sign-in now clear all installed-tool records via events + a persisted identity marker. With no Drive connection, TOOLS/DOWNLOADED/SKILLS show no installed tools or skills, and the AI prompt never declares stale tools.
+- A new Google account cannot inherit the previous account's tools/skills; installs are verified against the current Drive on open.
+- STORAGE header reduced to a single compact row: quick-folder chips + "+ FOLDER" only. Removed STORAGE title, item/quota text, breadcrumbs, SORT label, and all filler; box is much smaller.
+- Build stamp bumped to `2026-12-19-19`.
 
 ### 2026-12-19 — `2026-12-19-18` (STORAGE: compact quick-button box)
 - The quick-folder chip row in JARVIS STORAGE now has a fixed compact height (30px, no extra padding) instead of an oversized box; chips are smaller with tighter gaps.

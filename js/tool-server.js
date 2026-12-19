@@ -4,12 +4,13 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-19-18';
-import { Drive } from './drive.js?v=2026-12-19-18';
+import { Store } from './store.js?v=2026-12-19-19';
+import { Drive } from './drive.js?v=2026-12-19-19';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
 const INSTALLED_KEY = 'jarvis_tool_server_installed_v2';
+const INSTALLED_SESSION_KEY = 'jarvis_tool_installed_session';
 const LEGACY_CACHE = 'jarvis_tool_server_cache_v1';
 const LEGACY_INSTALLED = 'jarvis_tool_server_installed_v1';
 
@@ -78,7 +79,17 @@ const state = {
   error: '',
   statusNote: '',
   registry: readJson(CACHE_KEY, readJson(LEGACY_CACHE, null)),
-  installed: migrateInstalled(readJson(INSTALLED_KEY, readJson(LEGACY_INSTALLED, {}))),
+  installed: (() => {
+    // If the Drive identity changed (new account / sign-out / app update) before
+    // this module could bind its event listener, drop records from the old session.
+    const seq = localStorage.getItem('jarvis_drive_session_seq') || '';
+    const savedSeq = localStorage.getItem(INSTALLED_SESSION_KEY);
+    if (savedSeq !== null && savedSeq !== seq) {
+      try { localStorage.removeItem(INSTALLED_KEY); } catch {}
+      return {};
+    }
+    return migrateInstalled(readJson(INSTALLED_KEY, readJson(LEGACY_INSTALLED, {})));
+  })(),
   showConfig: false,
   activeDownloadId: null,
   progress: null, // {id,name,pct,text}
@@ -117,7 +128,12 @@ function migrateInstalled(map) {
 }
 
 function persistRegistry() { try { localStorage.setItem(CACHE_KEY, JSON.stringify(state.registry)); } catch {} }
-function persistInstalled() { try { localStorage.setItem(INSTALLED_KEY, JSON.stringify(state.installed)); } catch {} }
+function persistInstalled() {
+  try {
+    localStorage.setItem(INSTALLED_KEY, JSON.stringify(state.installed));
+    localStorage.setItem(INSTALLED_SESSION_KEY, localStorage.getItem('jarvis_drive_session_seq') || '');
+  } catch {}
+}
 
 function getCfg() {
   const s = Store.getSettings();
@@ -204,7 +220,33 @@ async function fetchBufferWithFallback(file, repo, token, onProgress) {
   throw lastErr || new Error('Download failed');
 }
 
-function getInstalledList() { return Object.values(state.installed || {}).sort((a, b) => String(b.installedAt || '').localeCompare(String(a.installedAt || ''))); }
+function getInstalledList() {
+  // Installed tools live in Google Drive. With no Drive connection (e.g. after
+  // an app update or sign-out) there are NO installed tools — never show stale
+  // records from a previous account/session.
+  if (!Drive.connected()) return [];
+  return Object.values(state.installed || {})
+    .filter(t => t && t.status === 'installed')
+    .sort((a, b) => String(b.installedAt || '').localeCompare(String(a.installedAt || '')));
+}
+
+// Called when the Drive identity changes: a new account or a sign-out must
+// never inherit the previous account's installed tools/skills.
+function clearInstalledForAccountChange() {
+  state.installed = {};
+  state.failed = {};
+  state.progress = null;
+  state.activeDownloadId = null;
+  state.statusNote = '';
+  state.error = '';
+  persistInstalled();
+  try { localStorage.setItem(INSTALLED_SESSION_KEY, localStorage.getItem('jarvis_drive_session_seq') || ''); } catch {}
+  // Drop folder caches so tools are re-resolved from the new account's Drive.
+  try { localStorage.removeItem('jarvis_gdrive_struct_cache_v1'); } catch {}
+}
+try {
+  window.addEventListener('jarvis-drive-account-cleared', clearInstalledForAccountChange);
+} catch {}
 function getInstalledSkills() {
   const out = [];
   for (const t of getInstalledList()) {
@@ -234,7 +276,14 @@ function buildSkillPromptBlock() {
 
 export const ToolServer = {
   getState() { return state; },
-  getInstalled() { return { ...state.installed }; },
+  getInstalled() {
+    if (!Drive.connected()) return {};
+    const out = {};
+    for (const [id, rec] of Object.entries(state.installed || {})) {
+      if (rec && rec.status === 'installed') out[id] = rec;
+    }
+    return out;
+  },
   getInstalledSkills,
   buildSkillPromptBlock,
 

@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-19-18';
-import { AudioEngine } from './audio.js?v=2026-12-19-18';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-18';
-import { LiveTts } from './live-tts.js?v=2026-12-19-18';
+} from './store.js?v=2026-12-19-19';
+import { AudioEngine } from './audio.js?v=2026-12-19-19';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-19';
+import { LiveTts } from './live-tts.js?v=2026-12-19-19';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-19-18';
-import { HUD } from './hud.js?v=2026-12-19-18';
-import { Auth } from './auth.js?v=2026-12-19-18';
-import { VoiceID } from './voice-id.js?v=2026-12-19-18';
-import { Vault, formatBytes } from './vault.js?v=2026-12-19-18';
-import { Drive } from './drive.js?v=2026-12-19-18';
-import { ToolServer } from './tool-server.js?v=2026-12-19-18';
+} from './gemini-engine.js?v=2026-12-19-19';
+import { HUD } from './hud.js?v=2026-12-19-19';
+import { Auth } from './auth.js?v=2026-12-19-19';
+import { VoiceID } from './voice-id.js?v=2026-12-19-19';
+import { Vault, formatBytes } from './vault.js?v=2026-12-19-19';
+import { Drive } from './drive.js?v=2026-12-19-19';
+import { ToolServer } from './tool-server.js?v=2026-12-19-19';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1980,6 +1980,10 @@ async function syncCloudToLocal() {
       if (Array.isArray(data.memories)) localStorage.setItem('jarvis_agent_v2_memories', JSON.stringify(data.memories));
       if (Array.isArray(data.tasks)) localStorage.setItem('jarvis_agent_v2_tasks', JSON.stringify(data.tasks));
       if (data.driveClientId && !Drive.clientId()) Drive.setClientId(data.driveClientId);
+      // Restore the Drive session after an app update / local data wipe.
+      if (data.driveToken && !Drive.connected()) {
+        try { Drive.restoreToken(data.driveToken); } catch {}
+      }
       return true;
     } catch (e) {
       console.warn('cloud load failed', e);
@@ -2152,7 +2156,10 @@ async function flushCloudSave() {
     // cloud account. Everything else (including the API key) restores.
     const settingsForCloud = { ...Store.getSettings() };
     delete settingsForCloud.voiceProfiles;
-    await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks });
+    // Drive session is cloud-backed so an app update / local data wipe does not
+    // force the user to sign in to JARVIS STORAGE again.
+    const driveToken = Drive.exportToken?.() || null;
+    await Auth.saveUserData({ settings: settingsForCloud, sessions, activeSessionId, memories, tasks, driveToken });
     await backUpVaultToCloud();
     try { window.__jarvisMirrorDrive?.(); } catch {}
     return true;
@@ -2167,6 +2174,10 @@ function scheduleCloudSave() {
   clearTimeout(cloudSaveTimer);
   cloudSaveTimer = setTimeout(() => { flushCloudSave().catch(() => {}); }, 800);
 }
+
+// A fresh Drive sign-in must be cloud-backed immediately so a later app update
+// can restore the session without asking the user to sign in again.
+window.addEventListener('jarvis-drive-token', () => { scheduleCloudSave(); });
 
 async function handleAuthSubmit() {
   if ($('btnAuthSubmit')?.classList.contains('busy')) return;
@@ -2936,32 +2947,15 @@ function init() {
       return `<button type="button" class="fm-chip ${active ? 'active' : ''}" data-fm-drive-jump="${escapeHtml(id)}" data-fm-drive-jname="${escapeHtml(n)}">${escapeHtml(n)}</button>`;
     }).join('');
 
-    const qLimit = Number(fm.driveQuota?.limit || 0);
-    const qUsed = Number(fm.driveQuota?.usage || 0);
-    const qPct = qLimit > 0 ? Math.min(100, Math.round((qUsed / qLimit) * 100)) : 0;
-    const summaryHtml = qLimit > 0 ? `
-      <div class="fm-summary">
-        <div class="fm-summary-h"><span>${escapeHtml(fm.driveUser?.emailAddress || 'GOOGLE DRIVE')}</span><span>${formatBytes(qUsed)} / ${formatBytes(qLimit)}</span></div>
-        <div class="fm-summary-bar"><i style="width:${qPct}%"></i></div>
-      </div>` : '';
-
+    // Minimal header: quick folders + "+ FOLDER" on one compact row.
+    // No title, no item/quota text, no breadcrumbs, no sort label — no filler.
     return `
       <div class="fm-drive-connected">
         <div class="fm-storage-head">
-          <div class="fm-storage-head-row">
-            ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn" data-fm-drive-up="1">‹ Back</button>` : '<span class="fm-nav-spacer"></span>'}
-            <div class="fm-storage-title-wrap">
-              <div class="fm-storage-title">STORAGE</div>
-              <div class="fm-storage-sub">GOOGLE DRIVE · ${entries.length} ITEM${entries.length === 1 ? '' : 'S'}</div>
-            </div>
-            <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
-          </div>
-          ${summaryHtml}
-          <div class="fm-chips">${driveChips}</div>
-          <div class="fm-breadcrumbs">${crumbs}</div>
-          <div class="fm-storage-actions">
-            <button type="button" class="tool-btn" data-fm="newfolder">+ FOLDER</button>
-            <button type="button" class="tool-btn" data-fm="sort">${fm.sort === 'newest' ? 'SORT: NEWEST' : fm.sort === 'size' ? 'SORT: SIZE' : 'SORT: NAME'}</button>
+          <div class="fm-head-compact">
+            ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn fm-nav-back" data-fm-drive-up="1" aria-label="Back">‹</button>` : ''}
+            <div class="fm-chips">${driveChips}</div>
+            <button type="button" class="tool-btn fm-add-btn" data-fm="newfolder">+ FOLDER</button>
           </div>
           ${fmPanelHtml()}
         </div>
@@ -3086,17 +3080,11 @@ function init() {
       return `
         <div class="fm-drive-connected">
           <div class="fm-storage-head">
-            <div class="fm-storage-head-row">
-              ${canGoUp ? `<button type="button" class="fm-nav-btn" data-fm-mobile-up="1">‹ Back</button>` : '<span class="fm-nav-spacer"></span>'}
-              <div class="fm-storage-title-wrap">
-                <div class="fm-storage-title">STORAGE</div>
-                <div class="fm-storage-sub">MOBILE STORAGE</div>
-              </div>
+            <div class="fm-head-compact">
+              ${canGoUp ? `<button type="button" class="fm-nav-btn fm-nav-back" data-fm-mobile-up="1" aria-label="Back">‹</button>` : ''}
+              <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip ${curPath === p ? 'active' : ''}" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
               <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
             </div>
-            ${mobileSummary}
-            <div class="fm-chips">${quickPaths.map(([lbl, p]) => `<button type="button" class="fm-chip ${curPath === p ? 'active' : ''}" data-fm-mobile-jump="${escapeHtml(p)}">${lbl}</button>`).join('')}</div>
-            <div class="fm-breadcrumbs">${mobileCrumbs}</div>
           </div>
           <div class="fm-storage-scroll">
             <div class="fm-list">${rows || fmEmpty(emptyMsg)}</div>
@@ -4403,7 +4391,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-19-18';
+    const SW_BUILD = '2026-12-19-19';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

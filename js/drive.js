@@ -128,7 +128,12 @@ function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
   const prev = currentTokenObj();
   // On a real sign-in (not a silent token refresh) start from a clean folder
   // cache so the new account creates/reuses its OWN JARVIS STORAGE folders.
-  if (freshSignIn) clearAllDriveCaches();
+  if (freshSignIn) {
+    clearAllDriveCaches();
+    // Bump the Drive identity marker: any tool install record saved under the
+    // previous account becomes invalid even if this runs before listeners bind.
+    try { localStorage.setItem('jarvis_drive_session_seq', String(Date.now())); } catch {}
+  }
   localStorage.setItem(TOKEN_KEY, JSON.stringify({
     access_token: String(token),
     // Never carry the previous account's refresh token into a new sign-in.
@@ -136,6 +141,12 @@ function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
     expires_at: Date.now() + expires * 1000,
   }));
   localStorage.removeItem(SILENT_RETRY_KEY);
+  // Let the rest of the app know the Drive identity changed, so stale tool
+  // install records are dropped instead of being shown for a different account.
+  if (freshSignIn) {
+    try { window.dispatchEvent(new Event('jarvis-drive-account-cleared')); } catch {}
+    try { window.dispatchEvent(new Event('jarvis-drive-token')); } catch {}
+  }
 }
 
 function currentRedirectUri(modeOverride = '') {
@@ -600,6 +611,24 @@ function classifyFileFolder(fileName, mimeType = '') {
 export const Drive = {
   configured() { return !!(localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID); },
   clientId() { return localStorage.getItem(CLIENT_KEY) || window.JARVIS_DRIVE_CLIENT_ID || ''; },
+  // Cloud backup so the Drive session survives an app update / local data wipe.
+  exportToken() {
+    const t = currentTokenObj();
+    if (!t?.access_token) return null;
+    return { access_token: String(t.access_token), refresh_token: t.refresh_token || null, expires_at: Number(t.expires_at) || 0 };
+  },
+  restoreToken(obj) {
+    if (!obj?.access_token) return false;
+    const local = currentTokenObj();
+    if (local?.access_token && (Number(local.expires_at) || 0) > Date.now() + 60000) return false;
+    localStorage.setItem(TOKEN_KEY, JSON.stringify({
+      access_token: String(obj.access_token),
+      refresh_token: obj.refresh_token || null,
+      expires_at: Number(obj.expires_at) || Date.now() + 3500 * 1000,
+    }));
+    localStorage.removeItem(SILENT_RETRY_KEY);
+    return true;
+  },
   clientSecret() { return localStorage.getItem(SECRET_KEY) || ''; },
   redirectMode() { return localStorage.getItem(REDIRECT_MODE_KEY) || 'web_relay'; },
   setRedirectMode(m) {
@@ -800,6 +829,7 @@ export const Drive = {
   },
 
   disconnect() {
+    try { localStorage.setItem('jarvis_drive_session_seq', String(Date.now())); } catch {}
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
@@ -807,6 +837,8 @@ export const Drive = {
     localStorage.removeItem(LOOPBACK_URI_KEY);
     localStorage.removeItem(SILENT_RETRY_KEY);
     folderCache = null; dirCache.clear(); listCache.clear(); clearPersistedCache(); this._structureReadyAt = 0; this._lastFolders = null;
+    // Tools live in Drive: with no connection, no tool/skill may be shown.
+    try { window.dispatchEvent(new Event('jarvis-drive-account-cleared')); } catch {}
   },
 
   async list(folderId, { force = false } = {}) {

@@ -1379,3 +1379,12 @@ main.app {
 .ts-list .ts-card .ts-tags span{flex:none}
 .ts-list .ts-card .ts-status{margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ts-skill-group .ts-card{min-height:0;max-height:none}
+
+/* Minimal one-row STORAGE header: quick folders + one action, no filler text */
+.fm-storage-head{padding:6px 8px;margin-bottom:6px;border-radius:11px}
+.fm-head-compact{display:flex;align-items:center;gap:6px;min-width:0}
+.fm-head-compact .fm-chips{flex:1 1 auto;min-width:0;height:28px;margin:0}
+.fm-head-compact .fm-chip{height:28px;min-height:28px;font-size:11px;padding:0 9px;border-radius:8px}
+.fm-head-compact .fm-nav-back{flex:none;width:30px;min-height:28px;height:28px;padding:0;font-size:18px;line-height:1}
+.fm-head-compact .fm-add-btn{flex:none;min-height:28px;height:28px;padding:0 10px;font-size:11px}
+.fm-head-compact .fm-nav-root{flex:none;min-height:28px;height:28px;padding:0 10px;font-size:11px}

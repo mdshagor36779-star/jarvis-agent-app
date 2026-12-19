@@ -4,10 +4,10 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-19-18';
-import { Vault } from './vault.js?v=2026-12-19-18';
-import { Drive } from './drive.js?v=2026-12-19-18';
-import { ToolServer } from './tool-server.js?v=2026-12-19-18';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-19-19';
+import { Vault } from './vault.js?v=2026-12-19-19';
+import { Drive } from './drive.js?v=2026-12-19-19';
+import { ToolServer } from './tool-server.js?v=2026-12-19-19';
 
 // Tells the app to back the vault up to the account after a change.
 // Also mirrors to Google Drive (JARVIS STORAGE) when connected.
