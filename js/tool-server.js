@@ -4,8 +4,8 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-18-14';
-import { Drive } from './drive.js?v=2026-12-18-14';
+import { Store } from './store.js?v=2026-12-19-15';
+import { Drive } from './drive.js?v=2026-12-19-15';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';

@@ -5,11 +5,11 @@
  * - Streams 16 kHz PCM mic audio and 24 kHz PCM playback with barge-in
  */
 
-import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-18-14';
-import { AudioEngine } from './audio.js?v=2026-12-18-14';
-import { getLiveTools, executeTool } from './tools.js?v=2026-12-18-14';
-import { ToolServer } from './tool-server.js?v=2026-12-18-14';
-import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-18-14';
+import { Store, AGENT_MODES, resolveVoiceName } from './store.js?v=2026-12-19-15';
+import { AudioEngine } from './audio.js?v=2026-12-19-15';
+import { getLiveTools, executeTool } from './tools.js?v=2026-12-19-15';
+import { ToolServer } from './tool-server.js?v=2026-12-19-15';
+import { cleanApiKey, listModels } from './gemini-engine.js?v=2026-12-19-15';
 
 // Installed tool skills are exposed to live voice/chat the same way as the text engine.
 function installedToolBlock(maxChars = 9000) {

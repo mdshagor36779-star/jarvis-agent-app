@@ -48,6 +48,8 @@ const JARVIS_FOLDERS = [
 ];
 
 let folderCache = null;
+const folderInflight = new Map();
+let rootInflight = null;
 const dirCache = new Map();
 const listCache = new Map();
 const oauthListeners = new Set();
@@ -105,12 +107,32 @@ function currentToken() {
   return t.access_token;
 }
 
-function saveToken(token, expiresIn, refreshToken = null) {
+function clearAllDriveCaches() {
+  // A NEW Google account must not reuse folder IDs from the previous account.
+  // Stale cached root/subfolder IDs make ensureStructure() "find" folders that
+  // do not exist in the new Drive, so folder creation fails with 404.
+  folderCache = null;
+  dirCache.clear();
+  listCache.clear();
+  rootInflight = null;
+  folderInflight.clear();
+  clearPersistedCache();
+  try {
+    const self = (typeof Drive !== 'undefined') ? Drive : null;
+    if (self) { self._structureReadyAt = 0; self._lastFolders = null; self._structurePromise = null; }
+  } catch {}
+}
+
+function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
   const expires = Number(expiresIn) || 3500;
   const prev = currentTokenObj();
+  // On a real sign-in (not a silent token refresh) start from a clean folder
+  // cache so the new account creates/reuses its OWN JARVIS STORAGE folders.
+  if (freshSignIn) clearAllDriveCaches();
   localStorage.setItem(TOKEN_KEY, JSON.stringify({
     access_token: String(token),
-    refresh_token: refreshToken || prev?.refresh_token || null,
+    // Never carry the previous account's refresh token into a new sign-in.
+    refresh_token: refreshToken || (freshSignIn ? null : prev?.refresh_token) || null,
     expires_at: Date.now() + expires * 1000,
   }));
   localStorage.removeItem(SILENT_RETRY_KEY);
@@ -239,7 +261,7 @@ function parseOAuthParams(hashStr, searchStr) {
     const state = p.get('state') || '';
     const expected = localStorage.getItem(STATE_KEY) || sessionStorage.getItem(STATE_KEY) || '';
     if (!token || (expected && state !== expected)) return false;
-    saveToken(token, p.get('expires_in'));
+    saveToken(token, p.get('expires_in'), null, true);
     clearOAuthFlow();
     try { history.replaceState(null, '', location.pathname + location.search); } catch {}
     return true;
@@ -285,7 +307,7 @@ async function exchangeAuthCode(code, redirectOverride = '') {
   if (!res.ok || !data.access_token) {
     throw new Error(data.error_description || data.error || 'Token exchange failed');
   }
-  saveToken(data.access_token, data.expires_in, data.refresh_token);
+  saveToken(data.access_token, data.expires_in, data.refresh_token, true);
   clearOAuthFlow();
   localStorage.removeItem(LOOPBACK_URI_KEY);
   return true;
@@ -367,7 +389,7 @@ window.__jarvisOAuthCallback = async (callbackUrl) => {
         oauthListeners.forEach(fn => { try { fn({ ok: false, error: 'OAuth state mismatch' }); } catch {} });
         return;
       }
-      saveToken(token, hashParams.get('expires_in') || queryParams.get('expires_in'));
+      saveToken(token, hashParams.get('expires_in') || queryParams.get('expires_in'), null, true);
       clearOAuthFlow();
       localStorage.removeItem(LOOPBACK_URI_KEY);
       oauthListeners.forEach(fn => { try { fn({ ok: true }); } catch {} });
@@ -442,64 +464,82 @@ async function fetchWithTimeout(url, opts = {}, ms = 20000) {
 }
 
 async function apiFetch(url, opts = {}) {
-  let res = await fetchWithTimeout(url, { ...opts, headers: await authHeaders(opts.headers || {}) }, 25000);
+  const run = async () => fetchWithTimeout(url, { ...opts, headers: await authHeaders(opts.headers || {}) }, 25000);
+  let res = await run();
   if (res.status === 401) {
     const refreshed = await refreshAccessTokenIfPossible();
     if (refreshed) {
-      res = await fetchWithTimeout(url, { ...opts, headers: await authHeaders(opts.headers || {}) }, 25000);
+      res = await run();
     } else {
       await autoReconnect();
+      if (currentToken()) res = await run();
     }
   }
   if (res.status === 401) {
     throw new Error('Google Drive session expired. Reconnecting securely...');
   }
+  if ((res.status === 429 || res.status >= 500) && !(opts._retried)) {
+    await new Promise(r => setTimeout(r, 700));
+    res = await apiFetch(url, { ...opts, _retried: true });
+    return res;
+  }
   if (!res.ok) {
     let detail = '';
     try { detail = (await res.json())?.error?.message || ''; } catch { /* ignore */ }
-    throw new Error(detail || `Drive error ${res.status}`);
+    const msg = detail || `Drive error ${res.status}`;
+    const err = new Error(msg);
+    err.status = res.status;
+    throw err;
   }
   return res;
 }
 
-const folderInflight = new Map();
 
 async function ensureFolder(name, parentId) {
   const key = (parentId || 'root') + ':' + String(name);
   if (dirCache.has(key)) return dirCache.get(key);
   if (folderInflight.has(key)) return folderInflight.get(key);
   const p = (async () => {
+    const parent = parentId || 'root';
     const safeName = String(name).replace(/'/g, "\\'");
-    const q = encodeURIComponent(`name='${safeName}' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${parentId || 'root'}' in parents`);
-    const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,createdTime)&spaces=drive&orderBy=createdTime&pageSize=10`);
-    const data = await res.json();
-    const files = (Array.isArray(data.files) ? data.files : []).filter(f => f && f.id);
+    const q = encodeURIComponent(`name='${safeName}' and mimeType='application/vnd.google-apps.folder' and trashed=false and '${parent}' in parents`);
+    const list = async () => {
+      const res = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,createdTime)&spaces=drive&orderBy=createdTime&pageSize=10`);
+      const data = await res.json();
+      return (Array.isArray(data.files) ? data.files : []).filter(f => f && f.id);
+    };
+    let files = await list();
     // Reuse oldest existing folder to avoid duplicates.
     let id = files[0]?.id;
     if (!id) {
-      const created = await apiFetch(`${API}/files?fields=id,name`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parentId || 'root'] }),
-      });
-      id = (await created.json()).id;
+      try {
+        const created = await apiFetch(`${API}/files?fields=id,name`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: String(name), mimeType: 'application/vnd.google-apps.folder', parents: [parent] }),
+        });
+        id = (await created.json()).id;
+      } catch (err) {
+        // If create failed because folder already exists / race / transient error,
+        // re-list before giving up.
+        files = await list().catch(() => []);
+        id = files[0]?.id;
+        if (!id) throw err;
+      }
       // Re-check once to handle race-created duplicates; keep oldest.
       try {
-        const res2 = await apiFetch(`${API}/files?q=${q}&fields=files(id,name,createdTime)&spaces=drive&orderBy=createdTime&pageSize=10`);
-        const data2 = await res2.json();
-        const files2 = (Array.isArray(data2.files) ? data2.files : []).filter(f => f && f.id);
+        const files2 = await list();
         if (files2[0]?.id) id = files2[0].id;
       } catch {}
     }
     dirCache.set(key, id);
-    try { listCache.delete('list:' + (parentId || 'root')); persistListCache(); } catch {}
+    try { listCache.delete('list:' + parent); persistListCache(); } catch {}
     return id;
   })().finally(() => { folderInflight.delete(key); });
   folderInflight.set(key, p);
   return p;
 }
 
-let rootInflight = null;
 async function rootFolder() {
   if (folderCache) return folderCache;
   if (rootInflight) return rootInflight;
@@ -828,6 +868,18 @@ export const Drive = {
   _structurePromise: null,
   _structureReadyAt: 0,
   async ensureStructure({ onProgress, force = false } = {}) {
+    // Fast path: reuse persisted/cached structure. This avoids re-creating folders
+    // on every STORAGE open (important for new accounts and slow networks).
+    try {
+      if (!this._lastFolders || !this._structureReadyAt) {
+        const cached = JSON.parse(localStorage.getItem(STRUCT_CACHE_KEY) || 'null');
+        if (cached?.root && cached?.folders && typeof cached.folders === 'object') {
+          folderCache = folderCache || cached.root;
+          this._lastFolders = cached.folders;
+          this._structureReadyAt = Number(cached.at) || Date.now();
+        }
+      }
+    } catch {}
     const now = Date.now();
     if (!force && this._structureReadyAt && (now - this._structureReadyAt) < 10 * 60 * 1000 && folderCache) {
       return { root: folderCache, folders: this._lastFolders || {} };
@@ -835,26 +887,26 @@ export const Drive = {
     if (this._structurePromise) return this._structurePromise;
     this._structurePromise = (async () => {
       const root = await rootFolder();
-      const out = {};
+      const out = { ...(this._lastFolders || {}) };
       const top = [...new Set(JARVIS_FOLDERS.map(n => n.split('/')[0]))];
       const nested = JARVIS_FOLDERS.filter(n => n.includes('/'));
       let done = 0;
       const total = top.length + nested.length;
-      // Create top-level folders in parallel so setup is fast.
-      await Promise.all(top.map(async (name) => {
+      const step = (name) => { done++; try { onProgress?.({ done, total, name }); } catch {} };
+
+      // Sequential creation is slower than parallel but much safer for a brand-new
+      // account: it avoids duplicate-folder races and Drive rate-limit bursts.
+      for (const name of top) {
         out[name] = await ensureFolder(name, root);
-        done++;
-        try { onProgress?.({ done, total, name }); } catch {}
-      }));
-      // Nested folders (Models/2D etc.) also in parallel.
-      await Promise.all(nested.map(async (name) => {
+        step(name);
+      }
+      for (const name of nested) {
         const [a, b] = name.split('/');
         const parent = out[a] || await ensureFolder(a, root);
         out[a] = parent;
         out[name] = await ensureFolder(b, parent);
-        done++;
-        try { onProgress?.({ done, total, name }); } catch {}
-      }));
+        step(name);
+      }
       this._structureReadyAt = Date.now();
       this._lastFolders = out;
       persistStruct(root, out, this._structureReadyAt);
