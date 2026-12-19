@@ -783,9 +783,9 @@ main.app {
 .drive-sheet { position:fixed; inset:0; z-index:1200; display:flex; align-items:center; justify-content:center; padding:16px; background:rgba(1,8,14,.84); }
 .drive-sheet[hidden] { display:none !important; }
 .drive-card { width:min(460px,100%); max-height:min(86vh,720px); overflow:auto; padding:20px 18px 18px; border-radius:20px; border:1.5px solid rgba(25,200,255,.32); background:linear-gradient(180deg, rgba(10,34,52,.98), rgba(4,16,28,.99)); box-shadow:0 24px 64px rgba(0,0,0,.6), 0 0 28px rgba(25,200,255,.15); }
-.fm-chips { display:flex; gap:8px; overflow-x:auto; scrollbar-width:none; padding:2px 0 10px; }
+.fm-chips { display:flex; gap:6px; overflow-x:auto; scrollbar-width:none; padding:0; align-items:center; flex:none; height:30px; }
 .fm-chips::-webkit-scrollbar { display:none; }
-.fm-chip { flex:none; min-height:38px; border:1px solid rgba(25,200,255,.28); background:rgba(6,32,47,.92); color:var(--hi); border-radius:11px; padding:8px 15px; font-size:13px; font-weight:500; cursor:pointer; white-space:nowrap; }
+.fm-chip { flex:none; height:30px; min-height:30px; display:inline-flex; align-items:center; border:1px solid rgba(25,200,255,.28); background:rgba(6,32,47,.92); color:var(--hi); border-radius:9px; padding:0 10px; font-size:11.5px; font-weight:500; cursor:pointer; white-space:nowrap; }
 .fm-chip.active { border-color:var(--cy); background:rgba(25,200,255,.24); color:#ffffff; font-weight:700; }
 .fm-chip:active { border-color:var(--cy); background:#0a3a52; }
 .fm-search-row { display:flex; gap:6px; margin-bottom:8px; }
@@ -1279,7 +1279,7 @@ main.app {
 }
 .fm-prepare-panel.failed b{color:#ffd2d2;}
 .fm-prepare-panel.failed small{color:#e5a7a7;}
-.fm-storage-head .fm-chips{margin-top:9px;margin-bottom:0;flex:none;overflow-x:auto;scrollbar-width:none;}
+.fm-storage-head .fm-chips{margin-top:6px;margin-bottom:0;flex:none;overflow-x:auto;scrollbar-width:none;height:30px;}
 .fm-storage-head .fm-chips::-webkit-scrollbar{display:none;}
 .fm-storage-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:9px;}
 .fm-storage-actions .tool-btn{flex:1 1 auto;min-height:34px;padding:6px 10px;font-size:11px;text-align:center;}

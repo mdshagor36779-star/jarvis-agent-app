@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-19-17';
-import { AudioEngine } from './audio.js?v=2026-12-19-17';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-17';
-import { LiveTts } from './live-tts.js?v=2026-12-19-17';
+} from './store.js?v=2026-12-19-18';
+import { AudioEngine } from './audio.js?v=2026-12-19-18';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-18';
+import { LiveTts } from './live-tts.js?v=2026-12-19-18';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-19-17';
-import { HUD } from './hud.js?v=2026-12-19-17';
-import { Auth } from './auth.js?v=2026-12-19-17';
-import { VoiceID } from './voice-id.js?v=2026-12-19-17';
-import { Vault, formatBytes } from './vault.js?v=2026-12-19-17';
-import { Drive } from './drive.js?v=2026-12-19-17';
-import { ToolServer } from './tool-server.js?v=2026-12-19-17';
+} from './gemini-engine.js?v=2026-12-19-18';
+import { HUD } from './hud.js?v=2026-12-19-18';
+import { Auth } from './auth.js?v=2026-12-19-18';
+import { VoiceID } from './voice-id.js?v=2026-12-19-18';
+import { Vault, formatBytes } from './vault.js?v=2026-12-19-18';
+import { Drive } from './drive.js?v=2026-12-19-18';
+import { ToolServer } from './tool-server.js?v=2026-12-19-18';
 
 const $ = (id) => document.getElementById(id);
 
@@ -4403,7 +4403,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-19-17';
+    const SW_BUILD = '2026-12-19-18';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
