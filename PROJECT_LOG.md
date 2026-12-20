@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-19-19` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-20-20` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,14 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-20 — `2026-12-20-20` (stable Drive session, storage chooser, same-account tools preserved)
+- Drive session no longer logs out a few minutes after reopening: near-expiry access tokens stay "connected" and are silently renewed on the next API call; the cloud-backed token is always restored on boot.
+- A stable Google account id (`jarvis_drive_account_id`) is kept separately from the access token. Reconnecting the SAME account preserves its installed tools/skills without re-downloading; a DIFFERENT account still cannot inherit them.
+- Re-adoption: on connect/reconnect the app scans `JARVIS STORAGE/Tools/` and marks folders with a real `manifest.json` as installed — no fake state, no unnecessary reinstall.
+- First open now shows a centred storage box: **Mobile Storage** (tools install locally) / **JARVIS STORAGE** (Google sign-in required before the store opens). Previously chosen storage is remembered.
+- TOOLS tab shows no tools until a storage is chosen and ready; with JARVIS STORAGE selected but disconnected it shows a connect prompt. Mobile Storage uses local Cache Storage with on-demand skill reads.
+- Build stamp bumped to `2026-12-20-20`.
 
 ### 2026-12-19 — `2026-12-19-19` (Drive session survives update; no fake tools offline/new account)
 - Drive token is now cloud-backed (Firestore user settings) and restored on boot, so an app update / local data wipe no longer forces the user to sign in to JARVIS STORAGE again.

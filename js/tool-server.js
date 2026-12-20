@@ -4,15 +4,44 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-19-19';
-import { Drive } from './drive.js?v=2026-12-19-19';
+import { Store } from './store.js?v=2026-12-20-20';
+import { Drive } from './drive.js?v=2026-12-20-20';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
 const INSTALLED_KEY = 'jarvis_tool_server_installed_v2';
-const INSTALLED_SESSION_KEY = 'jarvis_tool_installed_session';
+const INSTALLED_OWNER_KEY = 'jarvis_tool_installed_owner';
 const LEGACY_CACHE = 'jarvis_tool_server_cache_v1';
 const LEGACY_INSTALLED = 'jarvis_tool_server_installed_v1';
+const STORAGE_MODE_KEY = 'jarvis_storage_mode';
+const LOCAL_TOOLS_CACHE = 'jarvis-local-tools-v1';
+
+function storageMode() { return localStorage.getItem(STORAGE_MODE_KEY) || ''; }
+function localToolUrl(id, name) {
+  return 'https://jarvis.local/tools/' + encodeURIComponent(id) + '/' + encodeURIComponent(String(name).replace(/^\/+/, ''));
+}
+async function localToolWrite(id, name, text) {
+  const cache = await caches.open(LOCAL_TOOLS_CACHE);
+  await cache.put(localToolUrl(id, name), new Response(String(text ?? ''), { headers: { 'Content-Type': 'text/plain;charset=utf-8' } }));
+}
+async function localToolRead(id, name) {
+  try {
+    const cache = await caches.open(LOCAL_TOOLS_CACHE);
+    const res = await cache.match(localToolUrl(id, name));
+    return res ? await res.text() : null;
+  } catch { return null; }
+}
+async function localToolList(id) {
+  try {
+    const cache = await caches.open(LOCAL_TOOLS_CACHE);
+    const prefix = localToolUrl(id, '');
+    const out = [];
+    for (const req of await cache.keys()) {
+      if (req.url.startsWith(prefix)) out.push(decodeURIComponent(req.url.slice(prefix.length)));
+    }
+    return out;
+  } catch { return []; }
+}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -80,11 +109,11 @@ const state = {
   statusNote: '',
   registry: readJson(CACHE_KEY, readJson(LEGACY_CACHE, null)),
   installed: (() => {
-    // If the Drive identity changed (new account / sign-out / app update) before
-    // this module could bind its event listener, drop records from the old session.
-    const seq = localStorage.getItem('jarvis_drive_session_seq') || '';
-    const savedSeq = localStorage.getItem(INSTALLED_SESSION_KEY);
-    if (savedSeq !== null && savedSeq !== seq) {
+    // Keep installs when reconnecting the SAME Google account. A DIFFERENT
+    // account must not inherit them (checked again by verifyInstalled).
+    const owner = Drive.accountId?.() || '';
+    const savedOwner = localStorage.getItem(INSTALLED_OWNER_KEY);
+    if (owner && savedOwner !== null && savedOwner !== owner) {
       try { localStorage.removeItem(INSTALLED_KEY); } catch {}
       return {};
     }
@@ -131,7 +160,7 @@ function persistRegistry() { try { localStorage.setItem(CACHE_KEY, JSON.stringif
 function persistInstalled() {
   try {
     localStorage.setItem(INSTALLED_KEY, JSON.stringify(state.installed));
-    localStorage.setItem(INSTALLED_SESSION_KEY, localStorage.getItem('jarvis_drive_session_seq') || '');
+    localStorage.setItem(INSTALLED_OWNER_KEY, Drive.accountId?.() || '');
   } catch {}
 }
 
@@ -220,19 +249,30 @@ async function fetchBufferWithFallback(file, repo, token, onProgress) {
   throw lastErr || new Error('Download failed');
 }
 
+function toolStoreReady() {
+  const mode = storageMode();
+  if (!mode) return false;
+  if (mode === 'mobile') return true;
+  return Drive.connected();
+}
+
 function getInstalledList() {
-  // Installed tools live in Google Drive. With no Drive connection (e.g. after
-  // an app update or sign-out) there are NO installed tools — never show stale
-  // records from a previous account/session.
-  if (!Drive.connected()) return [];
+  // Tools belong to the chosen storage. Drive mode without a Drive connection
+  // shows nothing — never stale records from a previous account/session.
+  const mode = storageMode();
+  if (!toolStoreReady()) return [];
   return Object.values(state.installed || {})
-    .filter(t => t && t.status === 'installed')
+    .filter(t => t && t.status === 'installed' && (t.storageMode || 'drive') === mode)
     .sort((a, b) => String(b.installedAt || '').localeCompare(String(a.installedAt || '')));
 }
 
 // Called when the Drive identity changes: a new account or a sign-out must
 // never inherit the previous account's installed tools/skills.
 function clearInstalledForAccountChange() {
+  // Reconnecting the SAME account is not an account change — keep its tools.
+  const owner = Drive.accountId?.() || '';
+  const savedOwner = localStorage.getItem(INSTALLED_OWNER_KEY);
+  if (owner && savedOwner === owner) return;
   state.installed = {};
   state.failed = {};
   state.progress = null;
@@ -240,7 +280,7 @@ function clearInstalledForAccountChange() {
   state.statusNote = '';
   state.error = '';
   persistInstalled();
-  try { localStorage.setItem(INSTALLED_SESSION_KEY, localStorage.getItem('jarvis_drive_session_seq') || ''); } catch {}
+  try { localStorage.setItem(INSTALLED_OWNER_KEY, Drive.accountId?.() || ''); } catch {}
   // Drop folder caches so tools are re-resolved from the new account's Drive.
   try { localStorage.removeItem('jarvis_gdrive_struct_cache_v1'); } catch {}
 }
@@ -277,13 +317,16 @@ function buildSkillPromptBlock() {
 export const ToolServer = {
   getState() { return state; },
   getInstalled() {
-    if (!Drive.connected()) return {};
+    if (!toolStoreReady()) return {};
+    const mode = storageMode();
     const out = {};
     for (const [id, rec] of Object.entries(state.installed || {})) {
-      if (rec && rec.status === 'installed') out[id] = rec;
+      if (rec && rec.status === 'installed' && (rec.storageMode || 'drive') === mode) out[id] = rec;
     }
     return out;
   },
+  storageMode,
+  readLocalFile: localToolRead,
   getInstalledSkills,
   buildSkillPromptBlock,
 
@@ -361,6 +404,40 @@ export const ToolServer = {
         doneFiles += 1;
       }
 
+      if (storageMode() === 'mobile') {
+        bump('Saving to Mobile Storage…', 0.8);
+        const localNames = [];
+        for (const item of downloaded) {
+          const text = item.dl.mimeType && /json|text|javascript|xml|yaml|toml|md/i.test(item.dl.mimeType)
+            ? new TextDecoder().decode(item.dl.bytes)
+            : btoa(String.fromCharCode(...item.dl.bytes.slice(0, 0x8000)));
+          await localToolWrite(tool.id, item.fname, text);
+          localNames.push(item.fname);
+        }
+        await localToolWrite(tool.id, 'manifest.json', JSON.stringify({ ...tool, installedAt: nowIso(), installState: 'installed', storage: { provider: 'mobile', folderPath: `Mobile Storage/Tools/${tool.id}` } }, null, 2));
+        const skills = Array.isArray(tool.skills) ? tool.skills : [];
+        await localToolWrite(tool.id, 'skill-index.json', JSON.stringify({ toolId: tool.id, toolName: tool.name, version: tool.version, updatedAt: nowIso(), skills }, null, 2));
+        if (tool.skillIndex) {
+          try {
+            const res = await fetchJson(rawUrl(repo, `tools/${tool.id}/${tool.skillIndex}`), { token, timeoutMs: 10000 });
+            await localToolWrite(tool.id, tool.skillIndex, JSON.stringify(res, null, 2));
+          } catch {}
+        }
+        const record = {
+          id: tool.id, name: tool.name, version: tool.version, description: tool.description || '',
+          logo: tool.logo || '', entry: tool.entry || '', aiDeclaration: tool.aiDeclaration || null,
+          skills, skillCount: skills.length, installedAt: nowIso(), status: 'installed',
+          storageMode: 'mobile', driveFolderPath: `Mobile Storage/Tools/${tool.id}`,
+          uploadedFiles: localNames.map(name => ({ name, size: 0 })),
+          sizeBytes: tool.sizeBytes || 0, sourceRepo: repo,
+        };
+        state.installed[tool.id] = record;
+        persistInstalled();
+        state.progress = { id: tool.id, name: tool.name, pct: 100, text: 'Installed successfully.' };
+        state.statusNote = `${tool.name} installed to Mobile Storage. Skills are ready to use.`;
+        return record;
+      }
+
       bump('Checking Google Drive…', 0);
       // ensureSubfolder returns the folder ID string (not an object).
       const folderId = await Drive.ensureSubfolder(`Tools/${tool.id}`);
@@ -400,6 +477,7 @@ export const ToolServer = {
         skillCount: skills.length,
         installedAt: nowIso(),
         status: 'installed',
+        storageMode: 'jarvis',
         driveFolderId: folderId,
         driveFolderPath: `JARVIS STORAGE/Tools/${tool.id}`,
         uploadedFiles: uploaded,
@@ -439,10 +517,62 @@ export const ToolServer = {
     }
   },
 
+  /**
+   * Re-adopt tools already present in this account's Drive on reconnect.
+   * No download / re-install: a folder with manifest.json is already installed.
+   */
+  async adoptFromDrive() {
+    if (storageMode() !== 'jarvis' || !Drive.connected()) return false;
+    let changed = false;
+    try {
+      const toolsFolderId = await Drive.ensureSubfolder('Tools');
+      const items = await Drive.list(toolsFolderId, { force: true }) || [];
+      for (const dir of items) {
+        const id = String(dir?.name || '').trim();
+        if (!dir.dir || !id || id.startsWith('_')) continue;
+        const existing = state.installed[id];
+        if (existing?.status === 'installed' && existing.driveFolderId) continue;
+        let files = [];
+        try { files = await Drive.list(dir.id, { force: false }) || []; } catch { continue; }
+        const manifestFile = files.find(f => !f.dir && String(f.name).toLowerCase() === 'manifest.json');
+        if (!manifestFile) continue;
+        let manifest = {};
+        try { manifest = JSON.parse(await Drive.readText(manifestFile.id)) || {}; } catch {}
+        const known = (state.registry?.tools || []).find(t => t.id === id);
+        const skills = Array.isArray(manifest.skills) ? manifest.skills
+          : Array.isArray(known?.skills) ? known.skills : [];
+        const uploadedFiles = files.filter(f => !f.dir && f.name.toLowerCase() !== 'manifest.json')
+          .map(f => ({ name: f.name, fileId: f.id, size: Number(f.size) || 0 }));
+        state.installed[id] = {
+          id,
+          name: manifest.name || known?.name || id,
+          version: manifest.version || known?.version || '1.0.0',
+          description: manifest.description || known?.description || '',
+          logo: manifest.logo || known?.logo || '',
+          entry: manifest.entry || known?.entry || '',
+          aiDeclaration: manifest.aiDeclaration || known?.aiDeclaration || null,
+          skills,
+          skillCount: skills.length,
+          installedAt: manifest.installedAt || existing?.installedAt || nowIso(),
+          status: 'installed',
+          storageMode: 'jarvis',
+          driveFolderId: dir.id,
+          driveFolderPath: `JARVIS STORAGE/Tools/${id}`,
+          uploadedFiles,
+          sizeBytes: Number(manifest.sizeBytes) || known?.sizeBytes || uploadedFiles.reduce((a, f) => a + (Number(f.size) || 0), 0),
+          sourceRepo: manifest.repo || known?.sourceRepo || '',
+        };
+        changed = true;
+      }
+    } catch { /* Drive temporarily unreachable: keep current state */ }
+    if (changed) persistInstalled();
+    return changed;
+  },
+
   /** Verify installed tools really have their manifest in Drive. Offline = no change. */
   async verifyInstalled() {
-    if (!Drive.connected()) return;
-    let changed = false;
+    if (storageMode() !== 'jarvis' || !Drive.connected()) return;
+    let changed = await this.adoptFromDrive();
     for (const rec of getInstalledList()) {
       if (rec.status !== 'installed') continue;
       // Old broken installs saved driveFolderId as undefined (wrong folder.id bug).
@@ -496,6 +626,8 @@ export const ToolServer = {
     const skillsList = getInstalledSkills();
     const online = !!registry;
     const driveReady = Drive.connected();
+    const storeReady = toolStoreReady();
+    const mode = storageMode();
 
     const renderCard = (t) => {
       const inst = state.installed[t.id];
@@ -538,7 +670,12 @@ export const ToolServer = {
       </div>`;
 
     let body = '';
-    if (state.slot === 'downloaded') {
+    if (!storeReady) {
+      // No chosen storage / no Drive connection = no tools at all, including TOOLS.
+      body = !mode
+        ? `<div class="ts-empty"><div class="ts-empty-ico">💾</div><h3>CHOOSE STORAGE FIRST</h3><p>Pick where JARVIS should install tools: on this device or in your Google Drive.</p><div class="ts-choice"><button type="button" class="tool-btn primary" data-ts-mode="mobile">MOBILE STORAGE</button><button type="button" class="tool-btn" data-ts-mode="jarvis">JARVIS STORAGE</button></div></div>`
+        : `<div class="ts-empty"><div class="ts-empty-ico">🔒</div><h3>CONNECT JARVIS STORAGE</h3><p>Tools are installed into Google Drive. Connect your Google account to browse and install tools.</p><button type="button" class="tool-btn primary" data-ts-connect="1">CONNECT GOOGLE DRIVE</button></div>`;
+    } else if (state.slot === 'downloaded') {
       body = installedList.length ? `<div class="ts-list">${installedList.map(renderInstalled).join('')}</div>`
         : `<div class="ts-empty"><div class="ts-empty-ico">📦</div><h3>NO INSTALLED TOOLS</h3><p>Install a tool from TOOLS tab. It will be saved to <code>JARVIS STORAGE/Tools/&lt;tool-id&gt;/</code> and become ready to use.</p></div>`;
     } else if (state.slot === 'skills') {
@@ -563,7 +700,7 @@ export const ToolServer = {
     return `
       <div class="ts-wrap">
         <div class="ts-slots" role="tablist" aria-label="Tool views">
-          <button type="button" class="ts-slot ${state.slot === 'tools' ? 'active' : ''}" data-ts-slot="tools"><span class="ts-slot-lbl">TOOLS</span><small>${tools.length}</small></button>
+          <button type="button" class="ts-slot ${state.slot === 'tools' ? 'active' : ''}" data-ts-slot="tools"><span class="ts-slot-lbl">TOOLS</span><small>${storeReady ? tools.length : 0}</small></button>
           <button type="button" class="ts-slot ${state.slot === 'downloaded' ? 'active' : ''}" data-ts-slot="downloaded"><span class="ts-slot-lbl">DOWNLOADED</span><small>${installedList.length}</small></button>
           <button type="button" class="ts-slot ${state.slot === 'skills' ? 'active' : ''}" data-ts-slot="skills"><span class="ts-slot-lbl">SKILLS</span><small>${skillsList.length}</small></button>
         </div>
@@ -587,8 +724,36 @@ export const ToolServer = {
       this.verifyInstalled().then(changed => { if (changed) rerender(); }).catch(() => {});
     }
     wrap.addEventListener('click', async (e) => {
-      const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-install], [data-ts-rm]');
+      const btn = e.target.closest('[data-ts-slot], [data-ts], [data-ts-install], [data-ts-rm], [data-ts-connect], [data-ts-mode]');
       if (!btn) return;
+      if (btn.dataset.tsMode) {
+        const chosen = btn.dataset.tsMode;
+        try { localStorage.setItem(STORAGE_MODE_KEY, chosen); } catch {}
+        state.error = '';
+        if (chosen === 'jarvis' && !Drive.connected()) {
+          rerender();
+          try {
+            await Drive.connect();
+            await this.verifyInstalled();
+          } catch (err) {
+            state.error = 'Connect Google Drive to use JARVIS STORAGE.';
+          }
+        }
+        rerender();
+        if (toast) toast(chosen === 'mobile' ? 'Mobile Storage selected.' : 'JARVIS STORAGE selected.');
+        return;
+      }
+      if (btn.dataset.tsConnect) {
+        state.error = ''; rerender();
+        try {
+          await Drive.connect();
+          await this.verifyInstalled();
+        } catch (err) {
+          state.error = 'Drive connection failed. Try again.';
+        }
+        rerender();
+        return;
+      }
       if (btn.dataset.tsSlot) { state.slot = btn.dataset.tsSlot; rerender(); return; }
       const installId = btn.dataset.tsInstall;
       if (installId) {

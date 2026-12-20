@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-19-19';
-import { AudioEngine } from './audio.js?v=2026-12-19-19';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-19-19';
-import { LiveTts } from './live-tts.js?v=2026-12-19-19';
+} from './store.js?v=2026-12-20-20';
+import { AudioEngine } from './audio.js?v=2026-12-20-20';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-20-20';
+import { LiveTts } from './live-tts.js?v=2026-12-20-20';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-19-19';
-import { HUD } from './hud.js?v=2026-12-19-19';
-import { Auth } from './auth.js?v=2026-12-19-19';
-import { VoiceID } from './voice-id.js?v=2026-12-19-19';
-import { Vault, formatBytes } from './vault.js?v=2026-12-19-19';
-import { Drive } from './drive.js?v=2026-12-19-19';
-import { ToolServer } from './tool-server.js?v=2026-12-19-19';
+} from './gemini-engine.js?v=2026-12-20-20';
+import { HUD } from './hud.js?v=2026-12-20-20';
+import { Auth } from './auth.js?v=2026-12-20-20';
+import { VoiceID } from './voice-id.js?v=2026-12-20-20';
+import { Vault, formatBytes } from './vault.js?v=2026-12-20-20';
+import { Drive } from './drive.js?v=2026-12-20-20';
+import { ToolServer } from './tool-server.js?v=2026-12-20-20';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1981,7 +1981,7 @@ async function syncCloudToLocal() {
       if (Array.isArray(data.tasks)) localStorage.setItem('jarvis_agent_v2_tasks', JSON.stringify(data.tasks));
       if (data.driveClientId && !Drive.clientId()) Drive.setClientId(data.driveClientId);
       // Restore the Drive session after an app update / local data wipe.
-      if (data.driveToken && !Drive.connected()) {
+      if (data.driveToken) {
         try { Drive.restoreToken(data.driveToken); } catch {}
       }
       return true;
@@ -3224,7 +3224,9 @@ function init() {
       fm.path = '/';
       fm.mobilePath = '';
       openTool('STORAGE', `<div class="fm-root">
-        <div class="fm-root-list">
+        <div class="fm-root-box">
+          <div class="fm-root-box-head">WHERE SHOULD JARVIS STORE YOUR TOOLS?</div>
+          <div class="fm-root-list">
           <button type="button" class="fm-root-card" data-fm-pick="mobile">
             <span class="fm-root-ico mobile"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 7a2 2 0 0 1 2-2h4.2l1.8 2H19a2 2 0 0 1 2 2v8.5a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7Z" fill="currentColor" fill-opacity=".14"/><rect x="9.25" y="10" width="5.5" height="6.8" rx="1.1"/><path d="M11.3 15.1h1.4"/></svg></span>
             <span class="fm-root-meta"><b>Mobile Storage</b><small>Device files &amp; folders</small></span>
@@ -3235,6 +3237,7 @@ function init() {
             <span class="fm-root-meta"><b>JARVIS Storage</b><small>Google Drive cloud</small></span>
             <span class="fm-root-arr">›</span>
           </button>
+          </div>
         </div>
       </div>`);
       return;
@@ -3265,6 +3268,7 @@ function init() {
     }
   };
 
+  window.__jarvisOpenStorage = openStorage;
   $('btnTopStorage')?.addEventListener('click', () => openStorage());
 
   $('driveJsonPick')?.addEventListener('change', async (e) => {
@@ -3653,7 +3657,20 @@ function init() {
     }
     if (t.closest('[data-fm-pick-root]')) { cancelDrivePanel(false); openStorage(); return; }
     const pick = t.closest('[data-fm-pick]');
-    if (pick) { cancelDrivePanel(false); openStorage(pick.dataset.fmPick); return; }
+    if (pick) {
+      const chosen = pick.dataset.fmPick;
+      try { localStorage.setItem('jarvis_storage_mode', chosen); } catch {}
+      cancelDrivePanel(false);
+      if (chosen === 'jarvis' && !Drive.connected()) {
+        openStorage('jarvis', true);
+        try { localStorage.setItem('jarvis_open_storage_after_auth', String(Date.now())); } catch {}
+        fmSetPanel('signing', 'CONNECT JARVIS STORAGE', 'Google sign-in is required before opening the tool store.');
+        $('driveConnect')?.querySelector('[data-fm="drive-connect"]')?.click();
+        return;
+      }
+      openStorage(chosen, true);
+      return;
+    }
     const rootBtn = t.closest('[data-fm-root]');
     if (rootBtn) { cancelDrivePanel(false); fm.root = rootBtn.dataset.fmRoot; fm.preview = null; renderStorage(); return; }
 
@@ -4391,7 +4408,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-19-19';
+    const SW_BUILD = '2026-12-20-20';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });
@@ -4844,6 +4861,7 @@ async function boot() {
     document.documentElement.classList.remove('intro', 'lock');
     startAppOnce();
     finishBootLoader();
+    try { if (!localStorage.getItem('jarvis_storage_mode')) setTimeout(() => window.__jarvisOpenStorage?.(), 350); } catch {}
     return;
   }
 
@@ -4881,6 +4899,7 @@ async function boot() {
     document.documentElement.classList.remove('intro', 'lock');
     startAppOnce();
     finishBootLoader();
+    try { if (!localStorage.getItem('jarvis_storage_mode')) setTimeout(() => window.__jarvisOpenStorage?.(), 350); } catch {}
     return;
   }
 
@@ -4918,6 +4937,8 @@ async function boot() {
     startAppOnce();
     refreshFromStore();
     finishBootLoader();
+    // First open: ask where tools should be stored, centred in one box.
+    try { if (!localStorage.getItem('jarvis_storage_mode')) setTimeout(() => window.__jarvisOpenStorage?.(), 350); } catch {}
     restoreVaultFromCloud().catch(() => {});
     return;
   }

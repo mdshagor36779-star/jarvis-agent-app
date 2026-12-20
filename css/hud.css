@@ -717,7 +717,9 @@ main.app {
 .fm-hero .tool-btn { width: 100%; text-align: center; }
 
 /* Storage root picker */
-.fm-root { padding: 10px 2px 20px; }
+.fm-root { padding: 10px 2px 20px; display:flex; justify-content:center; }
+.fm-root-box { width:100%; max-width:420px; padding:18px; border-radius:22px; border:1px solid rgba(120,220,255,.3); background:linear-gradient(165deg, rgba(10,34,54,.96), rgba(4,14,26,.98)); box-shadow:0 18px 44px rgba(0,0,0,.42); }
+.fm-root-box-head { text-align:center; font-size:12px; letter-spacing:.13em; color:#9fd8ef; margin-bottom:14px; }
 .fm-root-list { display:flex; flex-direction:column; gap:14px; margin-top:4px; }
 .fm-root-card { display:flex; align-items:center; gap:16px; width:100%; padding:18px 16px; border-radius:18px; border:1px solid rgba(120,220,255,.22); background:linear-gradient(160deg, rgba(14,44,68,.94), rgba(6,20,34,.98)); box-shadow:0 10px 26px rgba(0,0,0,.32); color:inherit; text-align:left; cursor:pointer; }
 .fm-root-card:active { transform:scale(.99); border-color:var(--cy); }
@@ -755,6 +757,7 @@ main.app {
 .ts-empty-ico svg { width:28px; height:28px; }
 .ts-empty h3 { font-size:14.5px; letter-spacing:.08em; color:#eefbff; margin:0; }
 .ts-empty p { font-size:12.5px; color:#8fb7cc; line-height:1.5; margin:0; max-width:340px; }
+.ts-choice { display:flex; gap:8px; flex-wrap:wrap; justify-content:center; }
 .ts-list { display:flex; flex-direction:column; gap:10px; }
 .ts-card { display:flex; align-items:center; gap:12px; padding:13px; border-radius:14px; border:1px solid rgba(25,200,255,.22); background:linear-gradient(155deg, rgba(10,34,54,.92), rgba(5,17,28,.96)); }
 .ts-logo { width:44px; height:44px; border-radius:12px; border:1px solid rgba(25,200,255,.28); background:rgba(25,200,255,.12); color:var(--cy); display:flex; align-items:center; justify-content:center; flex:none; overflow:hidden; }

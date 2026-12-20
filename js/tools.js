@@ -4,10 +4,10 @@
  * plus deterministic client-side execution with live execution logging.
  */
 
-import { Store, AGENT_MODES } from './store.js?v=2026-12-19-19';
-import { Vault } from './vault.js?v=2026-12-19-19';
-import { Drive } from './drive.js?v=2026-12-19-19';
-import { ToolServer } from './tool-server.js?v=2026-12-19-19';
+import { Store, AGENT_MODES } from './store.js?v=2026-12-20-20';
+import { Vault } from './vault.js?v=2026-12-20-20';
+import { Drive } from './drive.js?v=2026-12-20-20';
+import { ToolServer } from './tool-server.js?v=2026-12-20-20';
 
 // Tells the app to back the vault up to the account after a change.
 // Also mirrors to Google Drive (JARVIS STORAGE) when connected.
@@ -34,6 +34,14 @@ const notifyVault = (path, content) => {
 // Session cache for installed skill bundles (raw public / Drive) so repeated
 // skill reads do not re-download the same JSON on every turn.
 const _skillBundleCache = new Map();
+
+async function localToolText(toolId, file) {
+  if (ToolServer.storageMode?.() !== 'mobile') return null;
+  const direct = await ToolServer.readLocalFile?.(toolId, file);
+  if (direct !== null) return direct;
+  const flat = String(file).replace(/^\/+/, '').replace(/\//g, '__');
+  return await ToolServer.readLocalFile?.(toolId, flat);
+}
 
 function installedToolSpecs() {
   const out = [];
@@ -468,6 +476,13 @@ export async function executeTool(name, args = {}, hooks = {}) {
         const wanted = file.toLowerCase();
         const rawBase = 'https://raw.githubusercontent.com/mdshagor36779-star/jarvis-tools-server/main/tools/' + encodeURIComponent(toolId) + '/';
 
+        // 0) Mobile Storage: read the file saved locally at install time.
+        const localFile = await localToolText(toolId, file);
+        if (localFile !== null && /\.(json|md|txt|js|html|css|xml|ya?ml)$/i.test(wanted)) {
+          result = { tool_id: toolId, file, source: 'mobile_storage', text: String(localFile).slice(0, 120000) };
+          break;
+        }
+
         // 1) Known single files (manifest/index/router/bundle) come straight from public raw.
         const single = ['manifest.json', 'skill-index.json', 'router-skill.md', 'skills-bundle.json', 'upstream-license', 'upstream-notice'];
         if (single.includes(wanted)) {
@@ -483,8 +498,12 @@ export async function executeTool(name, args = {}, hooks = {}) {
         if (isSkillRequest) {
           let bundle = null;
           let source = '';
+          const localBundle = await localToolText(toolId, 'skills-bundle.json');
+          if (localBundle) {
+            try { bundle = JSON.parse(localBundle); source = 'mobile_bundle'; } catch {}
+          }
           try {
-            if (Drive.connected()) {
+            if (!bundle && Drive.connected()) {
               const folderId = await Drive.ensureSubfolder(`Tools/${toolId}`); // returns ID string
               const items = await Drive.list(folderId, { force: false }) || [];
               const bf = items.find(x => !x.dir && x.name.toLowerCase() === 'skills-bundle.json');
@@ -521,7 +540,11 @@ export async function executeTool(name, args = {}, hooks = {}) {
           }
         }
 
-        // 3) Plain file inside the installed tool folder (uses ID string correctly).
+        // 3) Plain file inside the installed tool folder.
+        if (localFile !== null) {
+          result = { tool_id: toolId, file, source: 'mobile_storage', path: `Mobile Storage/Tools/${toolId}/${file}`, text: String(localFile).slice(0, 120000) };
+          break;
+        }
         if (!Drive.connected()) throw new Error('Google Drive is not connected. Connect JARVIS STORAGE first.');
         let folderId = await Drive.ensureSubfolder(`Tools/${toolId}`);
         const parts = file.split('/').filter(Boolean).slice(0, -1);

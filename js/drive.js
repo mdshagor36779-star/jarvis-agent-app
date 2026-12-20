@@ -16,6 +16,10 @@ const VERIFIER_KEY = 'jarvis_gdrive_pkce_verifier';
 const FLOW_KEY = 'jarvis_gdrive_oauth_flow';
 const RETURN_KEY = 'jarvis_gdrive_return';
 const SILENT_RETRY_KEY = 'jarvis_gdrive_silent_retry_at';
+// Stable Google account identity. Kept separately from the access token so a
+// silent refresh / app restart still recognises the SAME account and preserves
+// its installed tools. Cleared only on real sign-out.
+const ACCOUNT_ID_KEY = 'jarvis_drive_account_id';
 // Persisted cache: opening the app shows the last known Drive folders/files
 // instantly, then refreshes from the network in the background.
 const LIST_CACHE_KEY = 'jarvis_gdrive_list_cache_v1';
@@ -100,6 +104,16 @@ function currentTokenObj() {
   return readJson(TOKEN_KEY, null);
 }
 
+function jwtSubject(token) {
+  try {
+    const p = String(token || '').split('.');
+    if (p.length < 2) return '';
+    const json = atob(p[1].replace(/-/g, '+').replace(/_/g, '/'));
+    const payload = JSON.parse(decodeURIComponent(json.split('').map(c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join('')));
+    return String(payload.sub || payload.email || payload.user_id || '');
+  } catch { return ''; }
+}
+
 function currentToken() {
   const t = currentTokenObj();
   if (!t?.access_token) return null;
@@ -128,12 +142,7 @@ function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
   const prev = currentTokenObj();
   // On a real sign-in (not a silent token refresh) start from a clean folder
   // cache so the new account creates/reuses its OWN JARVIS STORAGE folders.
-  if (freshSignIn) {
-    clearAllDriveCaches();
-    // Bump the Drive identity marker: any tool install record saved under the
-    // previous account becomes invalid even if this runs before listeners bind.
-    try { localStorage.setItem('jarvis_drive_session_seq', String(Date.now())); } catch {}
-  }
+  if (freshSignIn) clearAllDriveCaches();
   localStorage.setItem(TOKEN_KEY, JSON.stringify({
     access_token: String(token),
     // Never carry the previous account's refresh token into a new sign-in.
@@ -141,6 +150,11 @@ function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
     expires_at: Date.now() + expires * 1000,
   }));
   localStorage.removeItem(SILENT_RETRY_KEY);
+  // Remember the account identity on a real sign-in. Silent refreshes keep it.
+  if (freshSignIn) {
+    const sub = jwtSubject(token);
+    if (sub) { try { localStorage.setItem(ACCOUNT_ID_KEY, sub); } catch {} }
+  }
   // Let the rest of the app know the Drive identity changed, so stale tool
   // install records are dropped instead of being shown for a different account.
   if (freshSignIn) {
@@ -627,6 +641,11 @@ export const Drive = {
       expires_at: Number(obj.expires_at) || Date.now() + 3500 * 1000,
     }));
     localStorage.removeItem(SILENT_RETRY_KEY);
+    if (!localStorage.getItem(ACCOUNT_ID_KEY)) {
+      const sub = jwtSubject(obj.access_token);
+      if (sub) { try { localStorage.setItem(ACCOUNT_ID_KEY, sub); } catch {} }
+    }
+    try { window.dispatchEvent(new Event('jarvis-drive-token')); } catch {}
     return true;
   },
   clientSecret() { return localStorage.getItem(SECRET_KEY) || ''; },
@@ -717,7 +736,23 @@ export const Drive = {
     return null;
   },
 
-  connected() { return !!(currentToken() || currentTokenObj()?.refresh_token); },
+  // An access token stays "connected" even when near expiry: apiFetch renews
+  // silently on the next call. Treating near-expiry as disconnected is what
+  // logged the user out a few minutes after reopening the app.
+  connected() {
+    const t = currentTokenObj();
+    return !!(t?.access_token || t?.refresh_token);
+  },
+  // Stable identity for the signed-in Google account (JWT `sub`). Used so a
+  // reconnect to the SAME account keeps its installed tools, while a different
+  // account cannot inherit them.
+  accountId() {
+    try {
+      const saved = localStorage.getItem(ACCOUNT_ID_KEY);
+      if (saved) return saved;
+    } catch {}
+    return jwtSubject(currentTokenObj()?.access_token);
+  },
   classify(name, mimeType = '') { return classifyFileFolder(name, mimeType); },
 
   async trySilentConnect() {
@@ -829,8 +864,8 @@ export const Drive = {
   },
 
   disconnect() {
-    try { localStorage.setItem('jarvis_drive_session_seq', String(Date.now())); } catch {}
     localStorage.removeItem(TOKEN_KEY);
+    localStorage.removeItem(ACCOUNT_ID_KEY);
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
     localStorage.removeItem(FLOW_KEY);
