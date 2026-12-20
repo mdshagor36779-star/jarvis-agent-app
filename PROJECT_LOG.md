@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-20-20` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-20-21` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,14 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-20 — `2026-12-20-21` (STORAGE viewer, ZIP/APK browsing, menu actions, refresh fix)
+- Fixed duplicate pull-to-refresh listeners and made refresh require a deliberate 150px pull at the exact top with a 2.5s cooldown; no more glitchy refresh on a light pull.
+- All files now open in a dedicated full-screen VIEW screen (code/text, image, binary info) with BACK/CLOSE — no inline box rendered inside the folder list.
+- ZIP/APK/JAR and other zip-based files are recognised as containers: the menu says **VIEW** and opens a browsable folder list of their entries. Nested folders and text/code entries open inside the same viewer. Stored/deflated entries are supported.
+- Text/code files now use **VIEW** too; folder rows keep **OPEN**.
+- Fixed the other storage menu actions: rename, delete, copy, move and Save to device now work for Drive, JARVIS Vault and real Mobile Storage (native `fileAction` bridge added to `JarvisNative.java`).
+- Build stamp bumped to `2026-12-20-21`.
 
 ### 2026-12-20 — `2026-12-20-20` (stable Drive session, storage chooser, same-account tools preserved)
 - Drive session no longer logs out a few minutes after reopening: near-expiry access tokens stay "connected" and are silently renewed on the next API call; the cloud-backed token is always restored on boot.

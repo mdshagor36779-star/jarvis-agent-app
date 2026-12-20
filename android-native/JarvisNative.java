@@ -271,6 +271,61 @@ public class JarvisNative {
         }
     }
 
+    /** Rename, delete, copy or move a real mobile file/folder from the Storage menu. */
+    @JavascriptInterface
+    public String fileAction(String action, String path, String target) {
+        try {
+            File f = new File(String.valueOf(path == null ? "" : path));
+            if (!f.exists()) return "{\"ok\":false,\"error\":\"File not found\"}";
+            String act = String.valueOf(action == null ? "" : action).toLowerCase();
+            if (act.equals("rename")) {
+                String name = String.valueOf(target == null ? "" : target).replaceAll("[\\\\/]", "_").trim();
+                if (name.isEmpty()) return "{\"ok\":false,\"error\":\"Enter a name\"}";
+                File dest = new File(f.getParentFile(), name);
+                if (dest.exists()) return "{\"ok\":false,\"error\":\"A file with that name exists\"}";
+                if (!f.renameTo(dest)) return "{\"ok\":false,\"error\":\"Rename failed\"}";
+                return "{\"ok\":true,\"path\":\"" + esc(dest.getAbsolutePath()) + "\"}";
+            }
+            if (act.equals("delete")) {
+                if (!deleteRec(f)) return "{\"ok\":false,\"error\":\"Delete failed\"}";
+                return "{\"ok\":true}";
+            }
+            File dst = new File(String.valueOf(target == null ? "" : target));
+            if (dst.isDirectory()) dst = new File(dst, f.getName());
+            if (dst.getAbsolutePath().equals(f.getAbsolutePath())) return "{\"ok\":false,\"error\":\"Same location\"}";
+            if (dst.exists()) return "{\"ok\":false,\"error\":\"Destination already exists\"}";
+            copyRec(f, dst);
+            if (act.equals("move") && !deleteRec(f)) return "{\"ok\":false,\"error\":\"Copied, but could not remove the original\"}";
+            return "{\"ok\":true,\"path\":\"" + esc(dst.getAbsolutePath()) + "\"}";
+        } catch (Exception e) {
+            return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
+        }
+    }
+
+    private static boolean deleteRec(File f) {
+        if (f.isDirectory()) {
+            File[] kids = f.listFiles();
+            if (kids != null) for (File k : kids) if (!deleteRec(k)) return false;
+        }
+        return f.delete();
+    }
+
+    private static void copyRec(File src, File dst) throws Exception {
+        if (src.isDirectory()) {
+            dst.mkdirs();
+            File[] kids = src.listFiles();
+            if (kids != null) for (File k : kids) copyRec(k, new File(dst, k.getName()));
+            return;
+        }
+        File parent = dst.getParentFile();
+        if (parent != null) parent.mkdirs();
+        try (FileInputStream in = new FileInputStream(src); FileOutputStream out = new FileOutputStream(dst)) {
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+        }
+    }
+
     private static String esc(String s) {
         if (s == null) return "";
         StringBuilder sb = new StringBuilder(s.length() + 16);
