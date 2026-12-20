@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-20-21';
-import { AudioEngine } from './audio.js?v=2026-12-20-21';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-20-21';
-import { LiveTts } from './live-tts.js?v=2026-12-20-21';
+} from './store.js?v=2026-12-20-22';
+import { AudioEngine } from './audio.js?v=2026-12-20-22';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-20-22';
+import { LiveTts } from './live-tts.js?v=2026-12-20-22';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-20-21';
-import { HUD } from './hud.js?v=2026-12-20-21';
-import { Auth } from './auth.js?v=2026-12-20-21';
-import { VoiceID } from './voice-id.js?v=2026-12-20-21';
-import { Vault, formatBytes } from './vault.js?v=2026-12-20-21';
-import { Drive } from './drive.js?v=2026-12-20-21';
-import { ToolServer } from './tool-server.js?v=2026-12-20-21';
+} from './gemini-engine.js?v=2026-12-20-22';
+import { HUD } from './hud.js?v=2026-12-20-22';
+import { Auth } from './auth.js?v=2026-12-20-22';
+import { VoiceID } from './voice-id.js?v=2026-12-20-22';
+import { Vault, formatBytes } from './vault.js?v=2026-12-20-22';
+import { Drive } from './drive.js?v=2026-12-20-22';
+import { ToolServer } from './tool-server.js?v=2026-12-20-22';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2238,6 +2238,7 @@ async function handleAuthSubmit() {
     await rememberIdentifier(authMethod, identifier);
     if (signedIn?.uid) resetWorkspaceForSwitch(signedIn.uid);
     authSubmitInFlight = false;
+    setAuthBusy(false);
     bindAuthListener();
     setAuthMsg('Signed in. Loading your workspace…', true);
     if (signedIn) handleAuthUser(signedIn);
@@ -2569,21 +2570,52 @@ function init() {
 
   // ===== Home feature bar: full-screen Terminal / Browser / Storage =====
   const toolSheet = $('toolSheet');
+  let activeToolSheet = '';
+  const isSheetActive = (name) => !!toolSheet && !toolSheet.hidden && activeToolSheet === name;
+  const clearViewerResources = () => {
+    if (fm.viewer?.blobUrl?.startsWith('blob:')) { try { URL.revokeObjectURL(fm.viewer.blobUrl); } catch {} }
+    if (fm.viewer?.imageUrl?.startsWith('blob:')) { try { URL.revokeObjectURL(fm.viewer.imageUrl); } catch {} }
+  };
+  const resetViewerState = () => {
+    clearViewerResources();
+    fm._viewReq = (fm._viewReq || 0) + 1;
+    fm.preview = null;
+    fm.viewer = null;
+    fm.archive = null;
+  };
   const closeTool = () => {
     if (!toolSheet) return;
     // The sign/prepare panel belongs to JARVIS STORAGE only — never leave it
     // hanging around (or blocking anything) when the tool sheet is closed.
     try { cancelDrivePanel(false); } catch {}
+    resetViewerState();
+    fm.menu = null;
+    activeToolSheet = '';
     toolSheet.hidden = true;
-    if ($('toolBody')) $('toolBody').innerHTML = '';
+    const tb = $('toolBody');
+    if (tb) { tb.classList.remove('is-storage-list'); tb.innerHTML = ''; }
   };
   const openTool = (title, html) => {
     if (!toolSheet) return;
+    activeToolSheet = String(title || '');
+    if (activeToolSheet !== 'STORAGE') {
+      try { cancelDrivePanel(false); } catch {}
+    }
     if ($('toolTitle')) $('toolTitle').textContent = title;
-    if ($('toolBody')) $('toolBody').innerHTML = html;
+    const tb = $('toolBody');
+    if (tb) {
+      tb.classList.remove('is-storage-list');
+      tb.innerHTML = html;
+      tb.scrollTop = 0;
+    }
     toolSheet.hidden = false;
   };
   $('btnToolClose')?.addEventListener('click', closeTool);
+
+  window.__jarvisVaultRemoveTool = (toolId) => {
+    if (!toolId) return;
+    try { Vault.remove('/tools/' + String(toolId).replace(/[\/\\]/g, '_')); } catch {}
+  };
 
   const execLines = () => {
     const rows = Store.getExecLog().slice(0, 30);
@@ -2668,17 +2700,28 @@ function init() {
 
   const renderToolsPanel = () => {
     openTool('TOOLS', ToolServer.renderHtml());
-    ToolServer.bind($('toolBody'), () => { if ($('toolTitle')?.textContent === 'TOOLS') renderToolsPanel(); }, toast);
+    ToolServer.bind($('toolBody'), () => { if (isSheetActive('TOOLS')) renderToolsPanel(); }, toast);
   };
 
   $('btnTopTools')?.addEventListener('click', () => {
     renderToolsPanel();
+    // Verify installed tools against storage without hijacking other screens.
+    try { ToolServer.verifyInstalled().then(changed => { if (changed && isSheetActive('TOOLS')) renderToolsPanel(); }).catch(() => {}); } catch {}
     // Always sync public catalog (no token required). This makes newly released tools appear without app update.
     ToolServer.syncRegistry().then(() => {
-      if ($('toolSheet') && !$('toolSheet').hidden && $('toolTitle')?.textContent === 'TOOLS') {
+      if (isSheetActive('TOOLS')) {
         renderToolsPanel();
       }
     }).catch(() => {});
+  });
+
+  window.addEventListener('jarvis-tools-changed', (ev) => {
+    if (ev?.detail?.action === 'uninstall' && ev?.detail?.driveFolderId) {
+      fm.driveFiles = (fm.driveFiles || []).filter(f => f?.id !== ev.detail.driveFolderId);
+    }
+    if (isSheetActive('STORAGE') && fm.root === 'jarvis' && Drive.connected() && !fm.drivePreparing) {
+      loadDriveFolder(fm.driveFolderId || null, true);
+    }
   });
 
   // ---------- STORAGE (file manager) ----------
@@ -2808,11 +2851,13 @@ function init() {
         html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>',
       };
     }
-    const ext = (String(name).split('.').pop() || '').toUpperCase();
+    const ext = (String(name).includes('.') ? String(name).split('.').pop() : '').toUpperCase();
     if (/^(APK)$/.test(ext)) return { cls: 'apk', html: 'APK' };
-    if (/^(ZIP|RAR|7Z|TAR|GZ)$/.test(ext)) return { cls: 'zip', html: ext };
-    if (/^(PNG|JPG|JPEG|WEBP|GIF|SVG)$/.test(ext)) return { cls: 'img', html: 'IMG' };
-    if (/^(PDF|DOC|DOCX|TXT|MD|JSON|JS|HTML|CSS)$/.test(ext)) return { cls: 'doc', html: ext.slice(0, 4) };
+    if (/^(ZIP|RAR|7Z|TAR|GZ|JAR|AAR)$/.test(ext)) return { cls: 'zip', html: ext };
+    if (/^(PNG|JPG|JPEG|WEBP|GIF|SVG|BMP)$/.test(ext)) return { cls: 'img', html: 'IMG' };
+    if (/^(MP3|WAV|OGG|M4A|AAC|FLAC)$/.test(ext)) return { cls: 'aud', html: ext.slice(0, 4) };
+    if (/^(MP4|MKV|MOV|WEBM|AVI)$/.test(ext)) return { cls: 'vid', html: ext.slice(0, 4) };
+    if (/^(PDF|DOC|DOCX|TXT|MD|JSON|JS|TS|HTML|CSS|XML|CSV|YML|YAML|PY|JAVA|KT|SH|LOG)$/.test(ext)) return { cls: 'doc', html: ext.slice(0, 4) };
     return {
       cls: '',
       html: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8Z"/><path d="M14 3v5h5M9 13h6M9 17h4"/></svg>',
@@ -2824,7 +2869,7 @@ function init() {
     return `<div class="fm-item${dir ? ' is-dir' : ''}" ${attrs}>
       <span class="fm-ico ${ic.cls}">${ic.html}</span>
       <span class="fm-name"><b>${escapeHtml(name)}</b><span>${meta}</span></span>
-      <button type="button" class="fm-more" ${menuAttrs} aria-label="File options">⋯</button>
+      <span class="fm-row-end">${dir ? '<span class="fm-row-chev" aria-hidden="true">›</span>' : ''}<button type="button" class="fm-more" ${menuAttrs} aria-label="File options">⋯</button></span>
     </div>`;
   };
 
@@ -2854,7 +2899,59 @@ function init() {
   // Minimal ZIP/APK reader: list entries from the central directory and read
   // one entry on demand. Works for ZIP, APK, JAR and other zip-based files.
   const isArchiveName = (name) => /\.(zip|apk|jar|aar|war|ipa|epub|odt|docx|xlsx|pptx|sketch|fig)$/i.test(String(name || ''));
-  const isCodeName = (name) => /\.(txt|md|markdown|json|js|mjs|ts|tsx|jsx|html?|css|scss|less|xml|csv|log|py|java|kt|kts|sh|bash|yml|yaml|ini|cfg|conf|gradle|properties|license|notice|sql|rb|go|rs|php|c|h|cpp|hpp)$/i.test(String(name || '')) || !/\./.test(String(name || ''));
+  const isCodeName = (name) => {
+    const s = String(name || '').trim();
+    if (/\.(txt|md|markdown|json|js|mjs|cjs|ts|tsx|jsx|html?|css|scss|less|xml|svg|csv|log|py|java|kt|kts|sh|bash|yml|yaml|ini|cfg|conf|gradle|properties|sql|rb|go|rs|php|c|h|cpp|hpp|toml|env|gitignore|lock)$/i.test(s)) return true;
+    return /^(readme|license|notice|changelog|makefile|dockerfile|procfile)$/i.test(s.split('/').pop() || '');
+  };
+  const isImageName = (name, mime = '') => /\.(png|jpe?g|gif|webp|svg|bmp|ico|heic)$/i.test(String(name || '')) || /^image\//i.test(String(mime || ''));
+  const isAudioName = (name, mime = '') => /\.(mp3|wav|ogg|m4a|aac|flac|opus)$/i.test(String(name || '')) || /^audio\//i.test(String(mime || ''));
+  const isVideoName = (name, mime = '') => /\.(mp4|webm|mkv|mov|m4v|avi)$/i.test(String(name || '')) || /^video\//i.test(String(mime || ''));
+  const isPdfName = (name, mime = '') => /\.pdf$/i.test(String(name || '')) || /application\/pdf/i.test(String(mime || ''));
+  const looksBinaryBytes = (bytes) => {
+    const sampleLen = Math.min(bytes.length, 4096);
+    if (!sampleLen) return false;
+    let suspicious = 0;
+    for (let i = 0; i < sampleLen; i++) {
+      const b = bytes[i];
+      if (b === 0) return true;
+      if (b < 7 || (b > 13 && b < 32 && b !== 27)) suspicious++;
+    }
+    return (suspicious / sampleLen) > 0.12;
+  };
+  const hexPreview = (bytes, max = 256) => {
+    const slice = bytes.subarray(0, max);
+    const rows = [];
+    for (let i = 0; i < slice.length; i += 16) {
+      const chunk = slice.subarray(i, i + 16);
+      const hex = Array.from(chunk).map(b => b.toString(16).padStart(2, '0')).join(' ');
+      const asc = Array.from(chunk).map(b => (b >= 32 && b <= 126) ? String.fromCharCode(b) : '.').join('');
+      rows.push(`${i.toString(16).padStart(4, '0')}  ${hex.padEnd(47, ' ')}  ${asc}`);
+    }
+    return rows.join('\n') + (bytes.length > max ? `\n… (${formatBytes(bytes.length)} total)` : '');
+  };
+  const base64ToUint8 = (b64) => {
+    const bin = atob(String(b64 || ''));
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  };
+  const saveBytesToDevice = (name, bytes, mime = 'application/octet-stream') => {
+    const nat = nativeStorage();
+    if (nat && typeof nat.writeDownloadBase64 === 'function') {
+      let bin = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      const res = JSON.parse(nat.writeDownloadBase64(name, btoa(bin)));
+      toast(res.ok ? `Saved to Download/${name}` : (res.error || 'Save failed.'));
+      return;
+    }
+    const blob = new Blob([bytes], { type: mime });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 2500);
+    toast(`Downloaded ${name}`);
+  };
 
   function parseZipEntries(buf) {
     const dv = new DataView(buf);
@@ -2863,9 +2960,10 @@ function init() {
     for (let i = len - 22; i >= Math.max(0, len - 66000); i--) {
       if (dv.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
     }
-    if (eocd < 0) throw new Error('Not a valid ZIP/APK file.');
+    if (eocd < 0) throw new Error('Not a valid ZIP/APK archive.');
     const count = dv.getUint16(eocd + 10, true);
     let off = dv.getUint32(eocd + 16, true);
+    if (count === 0xffff || off === 0xffffffff) throw new Error('ZIP64 archives over 4 GB are not supported.');
     const entries = [];
     for (let i = 0; i < count; i++) {
       if (off + 46 > len || dv.getUint32(off, true) !== 0x02014b50) break;
@@ -2876,6 +2974,7 @@ function init() {
       const extraLen = dv.getUint16(off + 30, true);
       const commentLen = dv.getUint16(off + 32, true);
       const localOff = dv.getUint32(off + 42, true);
+      if (off + 46 + nameLen > len) break;
       const name = new TextDecoder().decode(new Uint8Array(buf, off + 46, nameLen));
       entries.push({ name, method, compSize, size: rawSize, localOff });
       off += 46 + nameLen + extraLen + commentLen;
@@ -2885,17 +2984,19 @@ function init() {
 
   async function readZipEntry(buf, entry) {
     const dv = new DataView(buf);
+    if (entry.localOff + 30 > buf.byteLength) throw new Error('Corrupt archive entry header.');
     const nameLen = dv.getUint16(entry.localOff + 26, true);
     const extraLen = dv.getUint16(entry.localOff + 28, true);
     const start = entry.localOff + 30 + nameLen + extraLen;
+    if (start < 0 || start + entry.compSize > buf.byteLength) throw new Error('Archive entry is truncated or out of range.');
     const comp = new Uint8Array(buf, start, entry.compSize);
     if (entry.method === 0) return comp;
     if (entry.method === 8) {
-      if (typeof DecompressionStream !== 'function') throw new Error('This browser cannot decompress ZIP entries.');
+      if (typeof DecompressionStream !== 'function') throw new Error('This device WebView cannot decompress DEFLATE entries.');
       const stream = new Blob([comp]).stream().pipeThrough(new DecompressionStream('deflate-raw'));
       return new Uint8Array(await new Response(stream).arrayBuffer());
     }
-    throw new Error('Unsupported ZIP compression method.');
+    throw new Error(`Unsupported ZIP compression method (${entry.method}).`);
   }
 
   // Floating sign-in / folder-create panel. It lives ONLY inside the JARVIS
@@ -3019,14 +3120,6 @@ function init() {
         </div>
         <div class="fm-storage-scroll">
           <div class="fm-list" id="fmDriveList">${rows}</div>
-          ${fm.preview ? `
-            <div class="fm-preview-head">
-              <b>${escapeHtml(fm.preview.name)}</b>
-              <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
-            </div>
-            ${fm.preview.imageUrl
-              ? `<img class="fm-preview-img" src="${escapeHtml(fm.preview.imageUrl)}" alt="${escapeHtml(fm.preview.name)}">`
-              : `<pre class="fm-preview">${escapeHtml(String(fm.preview.text || '').slice(0, 16000))}</pre>`}` : ''}
         </div>
       </div>`;
   };
@@ -3146,17 +3239,6 @@ function init() {
           </div>
           <div class="fm-storage-scroll">
             <div class="fm-list">${rows || fmEmpty(emptyMsg)}</div>
-            ${fm.preview ? `
-              <div class="fm-preview-head">
-                <b>${escapeHtml(fm.preview.name)}</b>
-                <div style="display:flex;gap:6px">
-                  <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
-                  <button type="button" class="tool-btn primary" data-fm="preview-upload-drive">UPLOAD TO JARVIS</button>
-                </div>
-              </div>
-              ${fm.preview.imageUrl ? `<img class="fm-preview-img" src="${escapeHtml(fm.preview.imageUrl)}" alt="${escapeHtml(fm.preview.name)}">`
-                : fm.preview.text != null ? `<pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}${fm.preview.text.length > 12000 ? '\n…' : ''}</pre>`
-                : `<div class="tool-note">${formatBytes(fm.preview.size || 0)}</div>`}` : ''}
           </div>
         </div>`;
     }
@@ -3170,13 +3252,7 @@ function init() {
       <div class="tool-actions">
         <button type="button" class="tool-btn primary" data-fm="mobile-pick">CHOOSE A FOLDER</button>
       </div>
-      ${fm.preview ? `
-        <div class="tool-row" style="margin-top:12px">
-          <b style="flex:1;color:var(--hi);font-weight:400">${escapeHtml(fm.preview.name)}</b>
-          <button type="button" class="tool-btn" data-fm="preview-close">CLOSE</button>
-          <button type="button" class="tool-btn primary" data-fm="preview-import">COPY TO JARVIS STORAGE</button>
-        </div>
-        <pre class="fm-preview">${escapeHtml(fm.preview.text.slice(0, 12000))}</pre>` : ''}`;
+      `;
   };
 
   const FM_ICONS = {
@@ -3253,13 +3329,51 @@ function init() {
     const v = fm.viewer;
     const ar = fm.archive;
     if (!v && !ar) return '';
+    // A file opened from an archive or storage must win over the archive listing.
+    if (v) {
+      let bodyHtml = '';
+      if (v.kind === 'loading') {
+        bodyHtml = `<div class="fm-viewer-card"><span class="fm-prepare-spin" aria-hidden="true"></span><b>Opening ${escapeHtml(v.name || 'file')}…</b><small>Loading content into viewer</small></div>`;
+      } else if (v.kind === 'image') {
+        bodyHtml = `<img class="fm-preview-img" src="${escapeHtml(v.imageUrl)}" alt="${escapeHtml(v.name)}">`;
+      } else if (v.kind === 'audio') {
+        bodyHtml = `<div class="fm-viewer-card"><div class="fm-ico aud" style="width:54px;height:54px;font-size:13px">AUDIO</div><b>${escapeHtml(v.name)}</b><audio class="fm-viewer-media" controls autoplay src="${escapeHtml(v.blobUrl)}"></audio></div>`;
+      } else if (v.kind === 'video') {
+        bodyHtml = `<video class="fm-viewer-media" controls playsinline src="${escapeHtml(v.blobUrl)}"></video>`;
+      } else if (v.kind === 'pdf') {
+        bodyHtml = `<iframe class="fm-viewer-pdf" src="${escapeHtml(v.blobUrl)}" title="${escapeHtml(v.name)}"></iframe>`;
+      } else if (v.kind === 'binary') {
+        bodyHtml = `<div class="fm-viewer-card">
+          <b>${escapeHtml(v.name || 'Binary file')}</b>
+          <small>${escapeHtml(v.note || 'Binary file preview')} ${v.size ? '· ' + formatBytes(v.size) : ''}</small>
+          ${v.hex ? `<pre class="fm-viewer-hex">${escapeHtml(v.hex)}</pre>` : ''}
+          ${v.bytes ? `<button type="button" class="tool-btn primary" data-fm="viewer-save">SAVE TO DEVICE</button>` : ''}
+        </div>`;
+      } else {
+        const txt = String(v.text || '');
+        bodyHtml = txt.length
+          ? `<pre class="fm-preview">${escapeHtml(txt.slice(0, 200000))}${txt.length > 200000 ? '\n…' : ''}</pre>`
+          : `<div class="fm-viewer-card"><b>Empty file</b><small>This file has 0 bytes.</small></div>`;
+      }
+      return `<div class="fm-viewer">
+        <div class="fm-viewer-head">
+          <button type="button" class="tool-btn" data-fm="viewer-back">‹ BACK</button>
+          <b>${escapeHtml(v.name || 'File')}</b>
+          ${v.bytes && v.kind !== 'binary' ? `<button type="button" class="tool-btn" data-fm="viewer-save">SAVE</button>` : ''}
+          <button type="button" class="tool-btn" data-fm="viewer-close">✕</button>
+        </div>
+        ${v.kind !== 'loading' ? `<div class="fm-viewer-path">${escapeHtml(v.source || '')}${v.size ? ' · ' + formatBytes(v.size) : (v.kind === 'text' ? ' · ' + formatBytes((v.text || '').length) : '')}</div>` : ''}
+        ${bodyHtml}
+      </div>`;
+    }
     if (ar) {
       const rows = archiveChildren().map(item => {
         const name = escapeHtml(item.name);
-        if (item.dir) return `<div class="fm-item is-dir" data-fm-archive-dir="${escapeHtml(item.path)}"><span class="fm-ico folder">📁</span><span class="fm-name"><b>${name}</b><span>Folder</span></span><span class="fm-more">›</span></div>`;
-        const code = isCodeName(item.name);
-        const arch = isArchiveName(item.name);
-        return `<div class="fm-item" data-fm-archive-file="${escapeHtml(item.entry.name)}"><span class="fm-ico ${code ? 'code' : arch ? 'zip' : 'file'}">${code ? '⌘' : arch ? '▣' : '📄'}</span><span class="fm-name"><b>${name}</b><span>${formatBytes(item.entry.size || 0)}</span></span><span class="fm-more">VIEW</span></div>`;
+        const ic = fileIcon(item.dir, item.name);
+        if (item.dir) {
+          return `<div class="fm-item is-dir" data-fm-archive-dir="${escapeHtml(item.path)}"><span class="fm-ico ${ic.cls}">${ic.html}</span><span class="fm-name"><b>${name}</b><span>Folder</span></span><span class="fm-row-end"><span class="fm-row-chev" aria-hidden="true">›</span></span></div>`;
+        }
+        return `<div class="fm-item" data-fm-archive-file="${escapeHtml(item.entry.name)}"><span class="fm-ico ${ic.cls}">${ic.html}</span><span class="fm-name"><b>${name}</b><span>${formatBytes(item.entry.size || 0)}</span></span><span class="fm-row-end"><span class="fm-view-pill">VIEW</span></span></div>`;
       }).join('');
       const prefix = ar.prefix || '';
       return `<div class="fm-viewer">
@@ -3272,69 +3386,100 @@ function init() {
         <div class="fm-list">${rows || '<div class="fm-empty">Empty folder</div>'}</div>
       </div>`;
     }
-    const bodyHtml = v.kind === 'image'
-      ? `<img class="fm-preview-img" src="${escapeHtml(v.imageUrl)}" alt="${escapeHtml(v.name)}">`
-      : v.kind === 'binary'
-        ? `<div class="fm-viewer-note">${escapeHtml(v.note || 'This file has no readable text.')}</div>`
-        : `<pre class="fm-preview">${escapeHtml(String(v.text || '').slice(0, 200000))}${String(v.text || '').length > 200000 ? '\n…' : ''}</pre>`;
-    return `<div class="fm-viewer">
-      <div class="fm-viewer-head">
-        <button type="button" class="tool-btn" data-fm="viewer-back">‹ BACK</button>
-        <b>${escapeHtml(v.name || 'File')}</b>
-        <button type="button" class="tool-btn" data-fm="viewer-close">✕</button>
-      </div>
-      ${v.kind === 'text' ? `<div class="fm-viewer-path">${escapeHtml(v.source || '')} · ${formatBytes((v.text || '').length)}</div>` : ''}
-      ${bodyHtml}
-    </div>`;
+    return '';
   };
 
+  let _lastStorageViewKey = '';
   const renderStorage = () => {
-    if (!toolSheet || toolSheet.hidden) return;
+    if (!isSheetActive('STORAGE')) return;
     // Rendering must be pure. Calling __jarvisVaultChanged here used to call
     // __jarvisRefreshStorage, which called renderStorage again — an infinite
     // recursion that froze JARVIS STORAGE. Vault writes notify through vault.js.
     if (!fm.root) { openStorage(); return; }
     const body = $('toolBody');
     if (!body) return;
+    const viewKey = fm.viewer ? `v:${fm.viewer.name}:${fm.viewer.kind}`
+      : fm.archive ? `a:${fm.archive.name}:${fm.archive.prefix || ''}`
+      : fm.root === 'jarvis' ? `j:${fm.driveFolderId || 'root'}`
+      : `m:${fm.mobilePath || 'root'}`;
+    const viewChanged = viewKey !== _lastStorageViewKey;
+    _lastStorageViewKey = viewKey;
     if (fm.viewer || fm.archive) {
+      body.classList.remove('is-storage-list');
       body.innerHTML = renderViewer() + fmMenuHtml();
+      if (viewChanged) body.scrollTop = 0;
       return;
     }
     body.innerHTML = (fm.root === 'jarvis' ? renderJarvisFiles() : renderMobile()) + fmMenuHtml();
+    body.classList.toggle('is-storage-list', !!body.querySelector('.fm-drive-connected'));
+    if (viewChanged) {
+      const sc = body.querySelector('.fm-storage-scroll') || body;
+      sc.scrollTop = 0;
+      body.scrollTop = 0;
+    }
   };
 
   const loadDriveFolder = async (folderId, forceRefresh = true) => {
+    // Request token prevents an older slow network call from overwriting the
+    // folder the user navigated to (or went Back to).
+    const token = (fm._driveReq || 0) + 1;
+    fm._driveReq = token;
+    const resolvedId = folderId || fm.driveRootId || null;
+    const targetKey = resolvedId || '__ROOT__';
+    const curKey = fm.driveFolderId || (fm.drivePath.length === 0 ? (fm.driveRootId || '__ROOT__') : '');
+    const sameFolder = targetKey === curKey;
+    fm.driveFolderId = resolvedId;
     fm.driveLoading = true;
-    // Show cached list instantly if present.
+    fm.menu = null;
+    if (!sameFolder) resetViewerState();
+
+    // Instant cache-first paint: when navigating Back or revisiting a folder,
+    // display cached files immediately instead of flashing the old folder or
+    // wiping to a skeleton first.
+    let hadCached = false;
     try {
-      // null means the JARVIS STORAGE root — resolve it through Drive so the
-      // persisted root listing is shown instantly on a fresh app open too.
       const cached = await Drive.list(folderId || null, { force: false }).catch(() => null);
-      if (cached && Array.isArray(cached)) { fm.driveFiles = cached; }
-    } catch {}
+      if (token !== fm._driveReq) return;
+      if (cached && Array.isArray(cached)) {
+        fm.driveFiles = cached;
+        fm.driveLoading = false;
+        hadCached = true;
+      } else if (!sameFolder) {
+        fm.driveFiles = [];
+      }
+    } catch {
+      if (!sameFolder) fm.driveFiles = [];
+    }
     renderStorage();
     try {
       if (!folderId) {
         const st = await Drive.ensureStructure();
+        if (token !== fm._driveReq) return;
         fm.driveRootId = st.root;
         fm.driveFolders = st.folders;
         folderId = st.root;
+        fm.driveFolderId = st.root;
         fm.drivePath = [];
       }
+      const list = await Drive.list(folderId, { force: !!forceRefresh });
+      if (token !== fm._driveReq) return;
       fm.driveFolderId = folderId;
-      fm.driveFiles = await Drive.list(folderId, { force: !!forceRefresh });
+      fm.driveFiles = Array.isArray(list) ? list : [];
       saveFmLast();
       if (!fm.driveQuota) {
         Drive.info().then(info => {
           fm.driveQuota = info?.storageQuota || null;
           fm.driveUser = info?.user || null;
-          if (fm.root === 'jarvis') renderStorage();
+          if (fm.root === 'jarvis' && token === fm._driveReq && isSheetActive('STORAGE')) renderStorage();
         }).catch(() => {});
       }
     } catch (err) {
-      toast(err.message || 'Could not load Drive.');
+      if (token !== fm._driveReq) return;
+      if (!hadCached) toast(err.message || 'Could not load Drive.');
       if (!Array.isArray(fm.driveFiles)) fm.driveFiles = [];
-    } finally { fm.driveLoading = false; renderStorage(); }
+    } finally {
+      if (token === fm._driveReq) { fm.driveLoading = false; renderStorage(); }
+    }
   };
 
   const openStorage = async (root, preservePath = false) => {
@@ -3492,7 +3637,7 @@ function init() {
     } else {
       _panelShownAt = 0;
     }
-    if (fm.root === 'jarvis' && toolSheet && !toolSheet.hidden) renderStorage();
+    if (fm.root === 'jarvis' && isSheetActive('STORAGE')) renderStorage();
   }
 
   function fmClearPanel() {
@@ -3502,7 +3647,7 @@ function init() {
     fm.drivePanelTitle = '';
     fm.drivePanelText = '';
     fm.drivePreparing = false;
-    if (fm.root === 'jarvis' && toolSheet && !toolSheet.hidden) renderStorage();
+    if (fm.root === 'jarvis' && isSheetActive('STORAGE')) renderStorage();
   }
 
   function cancelDrivePanel(showMsg) {
@@ -3561,29 +3706,42 @@ function init() {
   // Listen for APK deep-link OAuth completion (MainActivity.onNewIntent)
   Drive.onOAuthEvent(async (res) => {
     if (res.reconnecting) {
-      fmSetPanel('signing', 'RECONNECTING TO STORAGE', 'Renewing Google Drive session…');
+      if (isSheetActive('STORAGE')) fmSetPanel('signing', 'RECONNECTING TO STORAGE', 'Renewing Google Drive session…');
       return;
     }
     if (!res.ok) {
       const msg = res.silent ? 'Session renew failed. Opening Google sign-in…'
         : ('Google Drive login error: ' + (res.error || 'cancelled'));
-      fmSetPanel('failed', 'SIGN IN FAILED', msg);
+      if (isSheetActive('STORAGE')) fmSetPanel('failed', 'SIGN IN FAILED', msg);
       toast(msg);
       return;
     }
     toast('Google Drive connected.');
+    let oauthOrigin = '';
+    try { oauthOrigin = localStorage.getItem('jarvis_oauth_origin') || ''; localStorage.removeItem('jarvis_oauth_origin'); } catch {}
+    try { localStorage.removeItem('jarvis_open_storage_after_auth'); } catch {}
+    const fromTools = isSheetActive('TOOLS') || (oauthOrigin === 'tools' && !isSheetActive('STORAGE'));
     fm.drivePath = [];
     fm.driveFolderId = null;
     fm.driveFiles = [];
     fm.driveLoading = false;
-    // Open the storage view first, then set the panel so it is painted. Blocking
-    // the automatic reload here avoids two simultaneous Drive list requests.
+    if (fromTools) {
+      // Keep TOOLS open; adopt existing Drive tools & prepare Drive folders quietly.
+      if (isSheetActive('TOOLS')) renderToolsPanel();
+      try {
+        await Drive.ensureStructure({ force: false });
+        await ToolServer.adoptFromDrive();
+        await ToolServer.verifyInstalled();
+      } catch {}
+      if (isSheetActive('TOOLS')) renderToolsPanel();
+      return;
+    }
     fm.drivePreparing = true;
     openStorage('jarvis', true);
     fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
     try {
       await prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…');
-      await loadDriveFolder(null, true);
+      if (isSheetActive('STORAGE') && fm.root === 'jarvis') await loadDriveFolder(null, true);
     } catch (e) {
       fmSetPanel('failed', 'STORAGE SETUP FAILED', e?.message || 'Could not prepare Drive storage.');
     }
@@ -3594,6 +3752,8 @@ function init() {
   const oauthReturn = Drive.consumedReturn();
   const authFlagRaw = localStorage.getItem('jarvis_open_storage_after_auth');
   localStorage.removeItem('jarvis_open_storage_after_auth');
+  const authOriginWeb = localStorage.getItem('jarvis_oauth_origin') || '';
+  localStorage.removeItem('jarvis_oauth_origin');
   const authFlagAt = authFlagRaw === '1' ? Date.now() : Number(authFlagRaw || 0);
   const authFlagFresh = !!authFlagAt && (Date.now() - authFlagAt < 5 * 60 * 1000);
   if (oauthReturn || authFlagFresh) {
@@ -3603,12 +3763,19 @@ function init() {
       fm.driveFolderId = null;
       fm.driveFiles = [];
       fm.driveLoading = false;
-      fm.drivePreparing = true;
-      openStorage('jarvis', true);
-      fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
-      prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…').then(() => {
-        return loadDriveFolder(null, true);
-      }).catch(() => {});
+      if (authOriginWeb === 'tools') {
+        renderToolsPanel();
+        Drive.ensureStructure({ force: false }).then(() => ToolServer.adoptFromDrive()).then(() => {
+          if (isSheetActive('TOOLS')) renderToolsPanel();
+        }).catch(() => {});
+      } else {
+        fm.drivePreparing = true;
+        openStorage('jarvis', true);
+        fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
+        prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…').then(() => {
+          if (isSheetActive('STORAGE') && fm.root === 'jarvis') return loadDriveFolder(null, true);
+        }).catch(() => {});
+      }
     } else if (oauthReturn && Drive.configured()) {
       // Came back from OAuth page but token/return handling may still be in flight.
       fm.drivePreparing = true;
@@ -3619,7 +3786,7 @@ function init() {
           fmSetPanel('preparing', 'CREATING STORAGE FOLDERS', 'Opening JARVIS storage…');
           try {
             await prepareDriveStorage('Creating JARVIS folders & App Data in Google Drive…');
-            await loadDriveFolder(null, true);
+            if (isSheetActive('STORAGE') && fm.root === 'jarvis') await loadDriveFolder(null, true);
           } catch (e) {
             fmSetPanel('failed', 'STORAGE SETUP FAILED', e?.message || 'Could not prepare Drive storage.');
           }
@@ -3639,13 +3806,13 @@ function init() {
 
   // Used after a cloud restore to show the restored project files at once.
   window.__jarvisRefreshStorage = () => {
-    if (toolSheet && !toolSheet.hidden && fm.root === 'jarvis') renderStorage();
+    if (isSheetActive('STORAGE') && fm.root === 'jarvis') renderStorage();
   };
 
   // When the user returns from Android's "All files access" screen, refresh
   // the mobile storage view automatically.
   const recheckMobileAccess = () => {
-    if (!toolSheet || toolSheet.hidden || fm.root !== 'mobile') return;
+    if (!isSheetActive('STORAGE') || fm.root !== 'mobile') return;
     const nat = nativeStorage();
     if (!nat) return;
     let granted = false;
@@ -3669,22 +3836,22 @@ function init() {
     let pulling = false;
     let bar = null;
     let lastRefresh = 0;
+    const scrollTarget = () => bodyEl.querySelector('.fm-storage-scroll') || bodyEl;
     bodyEl.addEventListener('touchstart', (e) => {
-      // Only start at the very top, with one finger, and never while viewing a
-      // file/archive or with a menu/dialog open. This kills the glitchy
-      // "slight pull refreshes everything" behaviour.
-      pulling = bodyEl.scrollTop <= 1 && e.touches?.length === 1
-        && !fm.preview && !fm.archive && !fm.menu && $('fmDialog')?.hidden !== false;
+      const sc = scrollTarget();
+      pulling = sc.scrollTop <= 1 && e.touches?.length === 1
+        && !fm.viewer && !fm.preview && !fm.archive && !fm.menu && $('fmDialog')?.hidden !== false;
       if (pulling) startY = e.touches[0].clientY;
     }, { passive: true });
     bodyEl.addEventListener('touchmove', (e) => {
       if (!pulling || !e.touches?.length) return;
+      const sc = scrollTarget();
       const dy = e.touches[0].clientY - startY;
-      if (dy > 100 && bodyEl.scrollTop <= 1) {
+      if (dy > 100 && sc.scrollTop <= 1) {
         if (!bar) {
           bar = document.createElement('div');
           bar.className = 'ptr-bar show';
-          bodyEl.prepend(bar);
+          sc.prepend(bar);
         }
         bar.textContent = dy > 150 ? 'Release to refresh' : 'Pull further to refresh…';
       }
@@ -3693,16 +3860,16 @@ function init() {
       if (!pulling) return;
       const endY = e.changedTouches?.[0]?.clientY || startY;
       const dy = endY - startY;
+      const sc = scrollTarget();
       pulling = false;
       if (bar) { try { bar.remove(); } catch {} bar = null; }
-      if (dy > 150 && bodyEl.scrollTop <= 1 && !toolSheet?.hidden && Date.now() - lastRefresh > 2500) {
+      if (dy > 150 && sc.scrollTop <= 1 && !toolSheet?.hidden && Date.now() - lastRefresh > 2500) {
         lastRefresh = Date.now();
-        const title = $('toolTitle')?.textContent;
-        if (title === 'STORAGE') {
+        if (isSheetActive('STORAGE')) {
           if (fm.root === 'jarvis' && Drive.connected()) await loadDriveFolder(fm.driveFolderId || null, true);
           else renderStorage();
           toast('Refreshed');
-        } else if (title === 'TOOLS') {
+        } else if (isSheetActive('TOOLS')) {
           await ToolServer.syncRegistry();
           renderToolsPanel();
           toast('Synced tools');
@@ -3733,36 +3900,121 @@ function init() {
   }, { passive: true });
   ['pointerup','pointercancel','pointermove','scroll'].forEach(ev => $('toolBody')?.addEventListener(ev, _fmClearPress, { passive: true }));
 
+  // Universal dedicated viewer helper for Drive, Mobile Storage, and Archive entries.
+  const openBytesInViewer = (name, bytes, source, mime = '') => {
+    clearViewerResources();
+    const resolvedMime = mime || mimeForName(name);
+    if (isArchiveName(name)) {
+      fm.archive = { name, source, buf: bytes.buffer, entries: parseZipEntries(bytes.buffer), prefix: '' };
+      fm.viewer = null;
+      return;
+    }
+    if (isImageName(name, resolvedMime)) {
+      const type = /svg/i.test(name) ? 'image/svg+xml' : resolvedMime;
+      fm.viewer = { kind: 'image', source, name, size: bytes.byteLength, bytes, imageUrl: URL.createObjectURL(new Blob([bytes], { type })) };
+      return;
+    }
+    if (isAudioName(name, resolvedMime)) {
+      fm.viewer = { kind: 'audio', source, name, size: bytes.byteLength, bytes, blobUrl: URL.createObjectURL(new Blob([bytes], { type: resolvedMime })) };
+      return;
+    }
+    if (isVideoName(name, resolvedMime)) {
+      fm.viewer = { kind: 'video', source, name, size: bytes.byteLength, bytes, blobUrl: URL.createObjectURL(new Blob([bytes], { type: resolvedMime })) };
+      return;
+    }
+    if (isPdfName(name, resolvedMime)) {
+      fm.viewer = { kind: 'pdf', source, name, size: bytes.byteLength, bytes, blobUrl: URL.createObjectURL(new Blob([bytes], { type: 'application/pdf' })) };
+      return;
+    }
+    if (isCodeName(name) || (!looksBinaryBytes(bytes) && bytes.byteLength <= 1.5 * 1024 * 1024)) {
+      fm.viewer = { kind: 'text', source, name, size: bytes.byteLength, bytes, text: new TextDecoder().decode(bytes) };
+      return;
+    }
+    fm.viewer = {
+      kind: 'binary',
+      source,
+      name,
+      size: bytes.byteLength,
+      bytes,
+      hex: hexPreview(bytes, 256),
+      note: 'Binary / compiled file inspector',
+    };
+  };
+
   // Open a Drive file in its own full-screen VIEW screen. Archives (ZIP/APK)
-  // open as a browsable folder list; text/code opens in a code viewer; images
-  // open in an image viewer. Nothing is rendered inline inside the folder.
+  // open as a browsable folder list; text/code, images, audio, video, PDF, and
+  // binary files all open cleanly in the dedicated full-screen viewer.
   const openPreviewForDrive = async (id, name, mime = '', size = 0) => {
-    const lower = String(name || '').toLowerCase();
-    const isImg = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(lower) || /^image\//i.test(mime || '');
     fm.menu = null;
+    clearViewerResources();
+    const reqId = (fm._viewReq = (fm._viewReq || 0) + 1);
+    fm.viewer = { kind: 'loading', source: 'Google Drive', name, size };
+    renderStorage();
     try {
-      if (isArchiveName(lower)) {
-        const bytes = await Drive.downloadBytes(id);
-        fm.archive = { name, source: 'drive', id, buf: bytes.buffer, entries: parseZipEntries(bytes.buffer), prefix: '' };
-        renderStorage();
-        return;
-      }
-      if (isImg) {
-        const bytes = await Drive.downloadBytes(id);
-        const type = /svg/i.test(lower) ? 'image/svg+xml' : (mime || 'image/*');
-        fm.viewer = { kind: 'image', source: 'drive', name, imageUrl: URL.createObjectURL(new Blob([bytes], { type })) };
-        renderStorage();
-        return;
-      }
-      if (isCodeName(lower) || (Number(size) || 0) <= 2 * 1024 * 1024) {
+      const lower = String(name || '').toLowerCase();
+      const numSize = Number(size) || 0;
+      if (!isArchiveName(lower) && !isImageName(lower, mime) && !isAudioName(lower, mime) && !isVideoName(lower, mime) && !isPdfName(lower, mime) && isCodeName(lower) && numSize <= 2 * 1024 * 1024) {
         const text = await Drive.download(id);
-        fm.viewer = { kind: 'text', source: 'drive', name, text: String(text || '') };
+        if (reqId !== fm._viewReq || !isSheetActive('STORAGE')) return;
+        fm.viewer = { kind: 'text', source: 'Google Drive', name, size: text.length, text: String(text || '') };
         renderStorage();
         return;
       }
-      fm.viewer = { kind: 'binary', source: 'drive', name, note: 'This file has no readable text. Use Save to device.' };
+      if (numSize > 32 * 1024 * 1024) {
+        fm.viewer = { kind: 'binary', source: 'Google Drive', name, size: numSize, note: 'File is larger than 32 MB viewer limit. Use ⋯ → Save to device.' };
+        renderStorage();
+        return;
+      }
+      const bytes = await Drive.downloadBytes(id);
+      if (reqId !== fm._viewReq || !isSheetActive('STORAGE')) return;
+      openBytesInViewer(name, bytes, 'Google Drive', mime);
       renderStorage();
     } catch (err) {
+      if (reqId !== fm._viewReq) return;
+      fm.viewer = null;
+      renderStorage();
+      toast(err?.message || 'Could not open file.');
+    }
+  };
+
+  const openPreviewForMobile = async (path, name, mime = '', size = 0) => {
+    fm.menu = null;
+    const nat = nativeStorage();
+    if (!nat) { toast('Mobile viewer needs the Android APK.'); return; }
+    clearViewerResources();
+    const reqId = (fm._viewReq = (fm._viewReq || 0) + 1);
+    fm.viewer = { kind: 'loading', source: path, name, size };
+    renderStorage();
+    try {
+      const numSize = Number(size) || 0;
+      if (!isArchiveName(name) && isCodeName(name) && numSize <= 1.5 * 1024 * 1024) {
+        const res = JSON.parse(nat.readTextFile(path));
+        if (reqId !== fm._viewReq || !isSheetActive('STORAGE')) return;
+        if (res.ok) {
+          fm.viewer = { kind: 'text', source: path, name, size: numSize || res.text.length, text: res.text };
+          renderStorage();
+          return;
+        }
+      }
+      if (numSize > 32 * 1024 * 1024) {
+        fm.viewer = { kind: 'binary', source: path, name, size: numSize, note: 'File exceeds 32 MB in-app viewer limit.' };
+        renderStorage();
+        return;
+      }
+      const res = JSON.parse(nat.readFileBase64(path));
+      if (reqId !== fm._viewReq || !isSheetActive('STORAGE')) return;
+      if (!res.ok) {
+        fm.viewer = { kind: 'binary', source: path, name, size: numSize, note: res.error || 'Could not read file.' };
+        renderStorage();
+        return;
+      }
+      const bytes = base64ToUint8(res.base64);
+      openBytesInViewer(name, bytes, path, mime);
+      renderStorage();
+    } catch (err) {
+      if (reqId !== fm._viewReq) return;
+      fm.viewer = null;
+      renderStorage();
       toast(err?.message || 'Could not open file.');
     }
   };
@@ -3793,7 +4045,7 @@ function init() {
       cancelDrivePanel(false);
       if (chosen === 'jarvis' && !Drive.connected()) {
         openStorage('jarvis', true);
-        try { localStorage.setItem('jarvis_open_storage_after_auth', String(Date.now())); } catch {}
+        try { localStorage.setItem('jarvis_oauth_origin', 'storage'); localStorage.setItem('jarvis_open_storage_after_auth', String(Date.now())); } catch {}
         fmSetPanel('signing', 'CONNECT JARVIS STORAGE', 'Google sign-in is required before opening the tool store.');
         $('driveConnect')?.querySelector('[data-fm="drive-connect"]')?.click();
         return;
@@ -3861,9 +4113,8 @@ function init() {
       const size = Number(mobileItem.dataset.fmSize || 0);
       const name = mobileItem.dataset.fmName || path.split('/').pop();
       const mime = mobileItem.dataset.fmMime || mimeForName(name);
-      if (isDir) { fm.mobilePath = path; fm.preview = null; fm.viewer = null; fm.archive = null; fm.menu = null; saveFmLast(); renderStorage(); return; }
-      fm.menu = { source:'mobile', id:path, path, name, dir:false, mime, size };
-      renderStorage();
+      if (isDir) { fm.mobilePath = path; resetViewerState(); fm.menu = null; saveFmLast(); renderStorage(); return; }
+      await openPreviewForMobile(path, name, mime, size);
       return;
     }
 
@@ -3872,8 +4123,12 @@ function init() {
       const path = jarvisItem.dataset.fmOpen;
       const isDir = jarvisItem.dataset.fmDir === '1';
       const name = jarvisItem.dataset.fmName || path.split('/').pop();
-      if (isDir) { fm.path = path; fm.preview = null; fm.viewer = null; fm.archive = null; fm.menu = null; saveFmLast(); renderStorage(); return; }
-      fm.menu = { source:'jarvis', id:path, path, name, dir:false, mime:mimeForName(name), size:0 };
+      if (isDir) { fm.path = path; resetViewerState(); fm.menu = null; saveFmLast(); renderStorage(); return; }
+      if (isArchiveName(name)) { toast('Open archives from Google Drive or Mobile Storage.'); return; }
+      const file = Vault.read(path);
+      if (!file) { toast('File not found.'); return; }
+      clearViewerResources();
+      fm.viewer = { kind: 'text', source: 'JARVIS Vault', name, size: String(file.text || '').length, text: file.text };
       renderStorage();
       return;
     }
@@ -3890,9 +4145,12 @@ function init() {
       return;
     }
     const archiveDir = t.closest('[data-fm-archive-dir]');
-    if (archiveDir) {
+    if (archiveDir && fm.archive) {
       fm.archive.prefix = archiveDir.dataset.fmArchiveDir;
-      fm.viewer = null; renderStorage(); return;
+      clearViewerResources();
+      fm.viewer = null;
+      renderStorage();
+      return;
     }
     const archiveFile = t.closest('[data-fm-archive-file]');
     if (archiveFile && fm.archive) {
@@ -3902,28 +4160,23 @@ function init() {
       try {
         const bytes = await readZipEntry(fm.archive.buf, entry);
         const name = full.split('/').pop() || 'file';
-        if (isArchiveName(name)) {
-          fm.archive = { name, source: 'archive', buf: bytes.buffer, entries: parseZipEntries(bytes.buffer), prefix: '' };
-          fm.viewer = null;
-        } else if (/\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(name)) {
-          fm.viewer = { kind: 'image', source: 'archive', name, imageUrl: URL.createObjectURL(new Blob([bytes], { type: 'image/*' })) };
-        } else if (isCodeName(name) || bytes.byteLength <= 1024 * 1024) {
-          fm.viewer = { kind: 'text', source: 'archive', name, text: new TextDecoder().decode(bytes) };
-        } else {
-          fm.viewer = { kind: 'binary', source: 'archive', name, note: 'Binary file. Use Save to device.' };
-        }
+        openBytesInViewer(name, bytes, `${fm.archive.name}/${full}`);
         renderStorage();
       } catch (err) { toast(err?.message || 'Could not open this archive file.'); }
       return;
     }
     const viewAct = t.closest('[data-fm]')?.dataset.fm;
+    if (viewAct === 'viewer-save' && fm.viewer?.bytes) {
+      saveBytesToDevice(fm.viewer.name || 'file', fm.viewer.bytes, mimeForName(fm.viewer.name || 'file'));
+      return;
+    }
     if (viewAct === 'viewer-close') {
-      if (fm.viewer?.imageUrl?.startsWith('blob:')) { try { URL.revokeObjectURL(fm.viewer.imageUrl); } catch {} }
-      fm.viewer = null; fm.archive = null; renderStorage(); return;
+      resetViewerState(); renderStorage(); return;
     }
     if (viewAct === 'viewer-back') {
       if (fm.viewer) {
-        if (fm.viewer.imageUrl?.startsWith('blob:')) { try { URL.revokeObjectURL(fm.viewer.imageUrl); } catch {} }
+        clearViewerResources();
+        fm._viewReq = (fm._viewReq || 0) + 1;
         fm.viewer = null;
       } else if (fm.archive) {
         const prefix = fm.archive.prefix || '';
@@ -3957,36 +4210,9 @@ function init() {
             fm.viewer = { kind: 'text', source: 'jarvis', name: m.name, text: file.text }; renderStorage(); return;
           }
           if (m.source === 'mobile') {
-            if (m.dir) { fm.mobilePath = m.path; saveFmLast(); renderStorage(); return; }
-            const nat = nativeStorage();
-            const isImg = /\.(png|jpe?g|gif|webp|svg|bmp)$/i.test(m.name);
-            if (nat && isArchiveName(m.name)) {
-              try {
-                const res = JSON.parse(nat.readFileBase64(m.path));
-                if (res.ok) {
-                  const bin = atob(res.base64);
-                  const bytes = new Uint8Array(bin.length);
-                  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-                  fm.archive = { name: m.name, source: 'mobile', path: m.path, buf: bytes.buffer, entries: parseZipEntries(bytes.buffer), prefix: '' };
-                  renderStorage(); return;
-                }
-              } catch (err) { toast(err?.message || 'Could not open this archive.'); return; }
-            }
-            if (nat && isCodeName(m.name) && (m.size || 0) <= 2 * 1024 * 1024) {
-              const res = JSON.parse(nat.readTextFile(m.path));
-              if (res.ok) { fm.viewer = { kind: 'text', source: 'mobile', name: m.name, text: res.text }; renderStorage(); return; }
-            }
-            if (nat && isImg && (m.size || 0) <= 12 * 1024 * 1024) {
-              try {
-                const res = JSON.parse(nat.readFileBase64(m.path));
-                if (res.ok) {
-                  fm.viewer = { kind: 'image', source: 'mobile', name: m.name,
-                    imageUrl: `data:${m.mime || 'image/*'};base64,${res.base64}` };
-                  renderStorage(); return;
-                }
-              } catch {}
-            }
-            fm.viewer = { kind: 'binary', source: 'mobile', name: m.name, note: 'This file has no readable text.' }; renderStorage(); return;
+            if (m.dir) { fm.mobilePath = m.path; resetViewerState(); saveFmLast(); renderStorage(); return; }
+            await openPreviewForMobile(m.path, m.name, m.mime, m.size);
+            return;
           }
         }
         if (menuAct === 'rename') {
@@ -4001,7 +4227,12 @@ function init() {
         }
         if (menuAct === 'delete') {
           if (!await fmConfirm('DELETE ITEM', `Delete "${m.name}"? This cannot be undone.`, true)) return;
-          if (m.source === 'drive') await Drive.deleteFile(m.id);
+          if (m.source === 'drive') {
+            await Drive.deleteFile(m.id);
+            if (m.dir && (fm.drivePath || []).some(p => /^tools$/i.test(String(p.name || '')))) {
+              try { await ToolServer.verifyInstalled(); } catch {}
+            }
+          }
           else if (m.source === 'jarvis') { const res = Vault.remove(m.path); if (!res.ok) throw new Error(res.error||'Delete failed'); }
           else nativeFileAction('delete', m.path);
           fm.menu = null; toast('Deleted.');
@@ -4390,10 +4621,10 @@ function init() {
     const list = window.__fmPicked || [];
     const f = list.find(x => x.path === picked.dataset.fmPicked);
     if (!f?.file) return;
-    if (f.file.size > 400 * 1024) { toast('File is too large to preview.'); return; }
+    if (f.file.size > 32 * 1024 * 1024) { toast('File is too large (max 32 MB).'); return; }
     try {
-      const text = await f.file.text();
-      fm.viewer = { kind: 'text', source: 'mobile', name: f.name, text };
+      const buf = new Uint8Array(await f.file.arrayBuffer());
+      openBytesInViewer(f.name, buf, 'Mobile Picker', f.file.type || '');
       renderStorage();
     } catch { toast('Cannot preview this file.'); }
   });
@@ -4402,9 +4633,18 @@ function init() {
   // ===== Back / gesture navigation (Android back button + browser) =====
   let lastBackAt = 0;
   const closeTopUi = () => {
+    if ($('fmDialog')?.hidden === false) {
+      fmResolveDialog($('fmDialogInput') ? null : false);
+      return true;
+    }
+    if (fm.menu && isSheetActive('STORAGE')) {
+      fm.menu = null;
+      renderStorage();
+      return true;
+    }
     // Back while the sign/prepare panel is up: dismiss it first and tell the
     // user the sign-in did not complete, without blocking the rest of the app.
-    if (fm.drivePanel && toolSheet && !toolSheet.hidden) {
+    if (fm.drivePanel && isSheetActive('STORAGE')) {
       cancelDrivePanel(true);
       return true;
     }
@@ -4417,10 +4657,11 @@ function init() {
     }
     if (toolSheet && !toolSheet.hidden) {
       // In storage, go up one level before closing the screen.
-      if ($('toolTitle')?.textContent === 'STORAGE') {
+      if (isSheetActive('STORAGE')) {
         if (fm.viewer || fm.archive || fm.preview) {
           if (fm.viewer) {
-            if (fm.viewer.imageUrl?.startsWith('blob:')) { try { URL.revokeObjectURL(fm.viewer.imageUrl); } catch {} }
+            clearViewerResources();
+            fm._viewReq = (fm._viewReq || 0) + 1;
             fm.viewer = null;
           } else if (fm.archive) {
             const prefix = fm.archive.prefix || '';
@@ -4576,7 +4817,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-20-21';
+    const SW_BUILD = '2026-12-20-22';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

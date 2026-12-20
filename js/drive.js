@@ -1080,6 +1080,23 @@ export const Drive = {
 
   async remove(id) {
     await apiFetch(`${API}/files/${encodeURIComponent(id)}`, { method: 'DELETE' });
+    // Drop folder resolution cache entries too so deleted folders never ghost
+    // or get reused by ensureFolder() / Tools lookup.
+    for (const [k, v] of [...dirCache.entries()]) {
+      if (v === id || k.startsWith(String(id) + ':')) dirCache.delete(k);
+    }
+    if (folderCache === id) {
+      folderCache = null;
+      this._structureReadyAt = 0;
+      this._lastFolders = null;
+      clearPersistedCache();
+    } else if (this._lastFolders) {
+      let touched = false;
+      for (const [k, v] of Object.entries(this._lastFolders)) {
+        if (v === id) { delete this._lastFolders[k]; touched = true; }
+      }
+      if (touched) persistStruct(folderCache, this._lastFolders, this._structureReadyAt);
+    }
     listCache.clear(); persistListCache();
     return true;
   },

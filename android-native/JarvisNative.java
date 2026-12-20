@@ -210,32 +210,32 @@ public class JarvisNative {
         }
     }
 
-    /** Read a small text file for in-app preview (max 512 KB). */
+    /** Read a text file for in-app preview (max 1.5 MB, UTF-8). */
     @JavascriptInterface
     public String readTextFile(String path) {
         try {
             File f = new File(path);
             if (!f.exists() || !f.isFile()) return "{\"ok\":false,\"error\":\"File not found\"}";
-            if (f.length() > 524288) return "{\"ok\":false,\"error\":\"File is too large to preview\"}";
+            if (f.length() > 1572864) return "{\"ok\":false,\"error\":\"File is too large for text preview\"}";
             StringBuilder sb = new StringBuilder();
-            BufferedReader r = new BufferedReader(new FileReader(f));
-            char[] buf = new char[4096];
-            int n;
-            while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
-            r.close();
+            try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(f), StandardCharsets.UTF_8))) {
+                char[] buf = new char[8192];
+                int n;
+                while ((n = r.read(buf)) > 0) sb.append(buf, 0, n);
+            }
             return "{\"ok\":true,\"text\":\"" + esc(sb.toString()) + "\"}";
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
         }
     }
 
-    /** Read any mobile file as Base64 for uploading to Google Drive (max 12 MB). */
+    /** Read a mobile file as Base64 for uploading or archive/media preview (max 32 MB). */
     @JavascriptInterface
     public String readFileBase64(String path) {
         try {
             File f = new File(path);
             if (!f.exists() || !f.isFile()) return "{\"ok\":false,\"error\":\"File not found\"}";
-            if (f.length() > 12582912) return "{\"ok\":false,\"error\":\"File exceeds 12 MB direct upload limit\"}";
+            if (f.length() > 33554432) return "{\"ok\":false,\"error\":\"File exceeds 32 MB viewer limit\"}";
             byte[] data = new byte[(int) f.length()];
             try (FileInputStream fis = new FileInputStream(f)) {
                 int off = 0;
@@ -247,6 +247,8 @@ public class JarvisNative {
             }
             String b64 = Base64.encodeToString(data, Base64.NO_WRAP);
             return "{\"ok\":true,\"name\":\"" + esc(f.getName()) + "\",\"size\":" + data.length + ",\"base64\":\"" + b64 + "\"}";
+        } catch (OutOfMemoryError oom) {
+            return "{\"ok\":false,\"error\":\"File is too large for device memory\"}";
         } catch (Exception e) {
             return "{\"ok\":false,\"error\":\"" + esc(String.valueOf(e.getMessage())) + "\"}";
         }

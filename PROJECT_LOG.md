@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-20-21` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-20-22` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,14 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-20 — `2026-12-20-22` (Complete Tool Store + Storage + Viewer + Back Glitch & Auth Hardening)
+- **Tool Store Uninstall Deletes Storage Files Completely**: `ToolServer.uninstall()` now removes recursive Drive folders inside `JARVIS STORAGE/Tools/<tool-id>/` (even if `driveFolderId` was missing/stale), clears `Drive` folder/list caches (`dirCache` + `listCache` inside `Drive.remove`), deletes local Mobile CacheStorage & Vault `/tools/<id>`, updates `_index.json`, and emits `jarvis-tools-changed` so Storage updates immediately. Deleting a tool folder from Storage also syncs `ToolServer.verifyInstalled()`. Fixed Mobile Storage tool install guard in `downloadToDrive()` (`storageMode() !== 'mobile'`).
+- **Isolated `TOOLS` vs `STORAGE` Screens**: Introduced `activeToolSheet` state + `isSheetActive()` guards across `renderStorage()`, `fmSetPanel()`, `fmClearPanel()`, `recheckMobileAccess()`, `loadDriveFolder()`, `renderToolsPanel()`, and OAuth completion handlers (`jarvis_oauth_origin`). Signing into Google Drive from Tool Store no longer dumps Storage folders onto Tool Store, and Storage refreshes never overwrite Tools.
+- **Fixed Folder Back-Navigation Glitches**: Fixed `sameFolder` root check in `loadDriveFolder()` (so navigating Back to Root no longer leaves subfolder files visible), switched folder navigation/Back to instant cache-first paint, fixed nested double scrollbars (`.tool-body.is-storage-list` vs `.fm-storage-scroll` + pull-to-refresh target), removed `backdrop-filter` WebView compositor ghosting, and wired Android Back button to dismiss open dialogs/action sheets cleanly before navigating up.
+- **Pro Row & Archive (`ZIP`/`APK`) UI + Universal Dedicated Full-Screen Viewer**: Fixed clipped/broken `"VIEW"` & `›` alignment next to archive rows (`fileIcon`, `.fm-row-chev`, `.fm-view-pill`, centered `.fm-more`), ensured file view (`fm.viewer`) always takes precedence over archive listing (`fm.archive`), added instant tap-to-open on Mobile Storage & Vault files too, added loading spinner + image/audio/video/PDF/text/binary-hex-inspector viewer modes + `SAVE TO DEVICE` action, and raised `JarvisNative` preview limits (`1.5 MB` UTF-8 text, `32 MB` Base64 archive/media with OOM guard).
+- **Auth Hardening**: Bounded Phone OTP `signInWithPhoneNumber` (`15s` timeout) & `confirmPhoneOtp` profile sync (`3s` timeout) and ensured `#btnAuthSubmit` busy state resets cleanly after completion.
+- Build stamp bumped to `2026-12-20-22`.
 
 ### 2026-12-20 — `2026-12-20-21` (STORAGE viewer, ZIP/APK browsing, menu actions, refresh fix)
 - Fixed duplicate pull-to-refresh listeners and made refresh require a deliberate 150px pull at the exact top with a 2.5s cooldown; no more glitchy refresh on a light pull.

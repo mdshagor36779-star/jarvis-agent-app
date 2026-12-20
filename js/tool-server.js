@@ -4,8 +4,8 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-20-21';
-import { Drive } from './drive.js?v=2026-12-20-21';
+import { Store } from './store.js?v=2026-12-20-22';
+import { Drive } from './drive.js?v=2026-12-20-22';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
@@ -42,6 +42,13 @@ async function localToolList(id) {
     return out;
   } catch { return []; }
 }
+async function localToolRemove(id) {
+  try {
+    const cache = await caches.open(LOCAL_TOOLS_CACHE);
+    const prefix = localToolUrl(id, '');
+    for (const req of await cache.keys()) if (req.url.startsWith(prefix)) await cache.delete(req);
+  } catch {}
+}
 
 function esc(s) {
   return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -53,6 +60,25 @@ function fmtSize(bytes) {
   if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(1)} MB`;
   return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
 }
+function uint8ToBase64(bytes) {
+  let bin = '';
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(bin);
+}
+
+async function deleteDriveTree(folderId) {
+  if (!folderId) return;
+  const items = await Drive.list(folderId, { force: true }).catch(() => []);
+  for (const f of (items || [])) {
+    if (!f?.id) continue;
+    if (f.dir) await deleteDriveTree(f.id);
+    else { try { await Drive.deleteFile(f.id); } catch {} }
+  }
+  try { await Drive.deleteFile(folderId); } catch {}
+}
+
 function readJson(k, fallback) { try { return JSON.parse(localStorage.getItem(k) || 'null') ?? fallback; } catch { return fallback; } }
 function nowIso() { return new Date().toISOString(); }
 
@@ -121,6 +147,7 @@ const state = {
   })(),
   showConfig: false,
   activeDownloadId: null,
+  removingId: null,
   progress: null, // {id,name,pct,text}
   failed: {}, // toolId -> short error (NOT an installed record)
   _notify: null, // set by bind() so progress can repaint live
@@ -263,6 +290,7 @@ function getInstalledList() {
   if (!toolStoreReady()) return [];
   return Object.values(state.installed || {})
     .filter(t => t && t.status === 'installed' && (t.storageMode || 'drive') === mode)
+    .filter(t => mode === 'mobile' || !!t.driveFolderId)
     .sort((a, b) => String(b.installedAt || '').localeCompare(String(a.installedAt || '')));
 }
 
@@ -321,7 +349,8 @@ export const ToolServer = {
     const mode = storageMode();
     const out = {};
     for (const [id, rec] of Object.entries(state.installed || {})) {
-      if (rec && rec.status === 'installed' && (rec.storageMode || 'drive') === mode) out[id] = rec;
+      if (rec && rec.status === 'installed' && (rec.storageMode || 'drive') === mode
+        && (mode === 'mobile' || !!rec.driveFolderId)) out[id] = rec;
     }
     return out;
   },
@@ -353,7 +382,8 @@ export const ToolServer = {
   async downloadToDrive(toolId) {
     const tool = (state.registry?.tools || []).find(t => t.id === toolId);
     if (!tool) throw new Error('Tool not found in catalog. Open TOOLS and refresh.');
-    if (!Drive.connected()) throw new Error('Connect Google Drive in STORAGE first, then install the tool.');
+    if (!storageMode()) throw new Error('Choose storage first in STORAGE, then install the tool.');
+    if (storageMode() !== 'mobile' && !Drive.connected()) throw new Error('Connect Google Drive in STORAGE first, then install the tool.');
     const { repo, token } = getCfg();
 
     state.activeDownloadId = toolId;
@@ -410,7 +440,7 @@ export const ToolServer = {
         for (const item of downloaded) {
           const text = item.dl.mimeType && /json|text|javascript|xml|yaml|toml|md/i.test(item.dl.mimeType)
             ? new TextDecoder().decode(item.dl.bytes)
-            : btoa(String.fromCharCode(...item.dl.bytes.slice(0, 0x8000)));
+            : uint8ToBase64(item.dl.bytes);
           await localToolWrite(tool.id, item.fname, text);
           localNames.push(item.fname);
         }
@@ -433,7 +463,8 @@ export const ToolServer = {
         };
         state.installed[tool.id] = record;
         persistInstalled();
-        state.progress = { id: tool.id, name: tool.name, pct: 100, text: 'Installed successfully.' };
+        try { window.dispatchEvent(new CustomEvent('jarvis-tools-changed', { detail: { action: 'install', toolId: tool.id } })); } catch {}
+        state.progress = { id: toolId, name: tool.name, pct: 100, text: 'Installed successfully.' };
         state.statusNote = `${tool.name} installed to Mobile Storage. Skills are ready to use.`;
         return record;
       }
@@ -498,6 +529,7 @@ export const ToolServer = {
 
       state.progress = { id: toolId, name: tool.name, pct: 100, text: 'Installed successfully.' };
       state.statusNote = `${tool.name} installed. Skills are ready to use.`;
+      try { window.dispatchEvent(new CustomEvent('jarvis-tools-changed', { detail: { action: 'install', toolId: tool.id, folderId } })); } catch {}
       return record;
     } catch (err) {
       const raw = String(err?.message || err);
@@ -586,7 +618,10 @@ export const ToolServer = {
         continue;
       }
       try {
-        const items = await Drive.list(rec.driveFolderId, { force: false });
+        // A tool must not appear in the store if its Drive folder is gone.
+        const folder = await Drive.getFile(rec.driveFolderId).catch(() => null);
+        if (!folder?.id) throw new Error('not found');
+        const items = await Drive.list(rec.driveFolderId, { force: true });
         const hasManifest = (items || []).some(f => !f.dir && f.name.toLowerCase() === 'manifest.json');
         if (!hasManifest) {
           state.installed[rec.id] = {
@@ -596,26 +631,72 @@ export const ToolServer = {
           };
           changed = true;
         }
-      } catch { /* network hiccup: keep current state */ }
+      } catch (err) {
+        if (err?.status === 404 || /404|not found/i.test(String(err?.message || err))) {
+          state.installed[rec.id] = {
+            ...rec,
+            status: 'needs_reinstall',
+            error: 'Tool folder was removed from Drive. Install again.',
+          };
+          changed = true;
+        }
+        /* other network hiccup: keep current state */
+      }
     }
     if (changed) persistInstalled();
     return changed;
   },
 
-  async uninstall(toolId, { removeDriveFiles = false } = {}) {
+  async uninstall(toolId, { removeDriveFiles = true } = {}) {
     const rec = state.installed[toolId];
-    if (removeDriveFiles && rec?.driveFolderId) {
-      try {
-        const items = await Drive.list(rec.driveFolderId, { force: true }) || [];
-        for (const f of items) { try { await Drive.deleteFile(f.id); } catch {} }
-        try { await Drive.deleteFile(rec.driveFolderId); } catch {}
-      } catch {}
+    state.removingId = toolId;
+    if (typeof state._notify === 'function') { try { state._notify(); } catch {} }
+    try {
+      if (removeDriveFiles) {
+        await localToolRemove(toolId);
+        try { window.__jarvisVaultRemoveTool?.(toolId); } catch {}
+        if (Drive.connected()) {
+          const targetIds = new Set();
+          if (rec?.driveFolderId) targetIds.add(rec.driveFolderId);
+          let toolsFolderId = null;
+          try {
+            toolsFolderId = await Drive.ensureSubfolder('Tools');
+            const kids = await Drive.list(toolsFolderId, { force: true }) || [];
+            for (const f of kids) {
+              if (f?.dir && String(f.name || '').trim().toLowerCase() === String(toolId).toLowerCase()) {
+                targetIds.add(f.id);
+              }
+            }
+          } catch {}
+          for (const fid of targetIds) {
+            await deleteDriveTree(fid);
+          }
+          if (toolsFolderId) {
+            try {
+              Drive.invalidateList(toolsFolderId);
+              const idx = {
+                server: state.registry?.server || 'JARVIS TOOL SERVER',
+                updatedAt: nowIso(),
+                installed: Object.values(state.installed || {})
+                  .filter(t => t && t.id !== toolId && t.status === 'installed')
+                  .map(t => ({ id: t.id, name: t.name, version: t.version, status: t.status, skillCount: t.skillCount || (t.skills || []).length, installedAt: t.installedAt, driveFolderPath: t.driveFolderPath })),
+              };
+              await Drive.upload('_index.json', JSON.stringify(idx, null, 2), toolsFolderId);
+            } catch {}
+          }
+        }
+      }
+      delete state.installed[toolId];
+      delete state.failed[toolId];
+      persistInstalled();
+      state.statusNote = `Removed ${rec?.name || toolId} from Tool Store & Storage.`;
+      try { window.dispatchEvent(new CustomEvent('jarvis-tools-changed', { detail: { action: 'uninstall', toolId, driveFolderId: rec?.driveFolderId || null } })); } catch {}
+    } finally {
+      state.removingId = null;
     }
-    delete state.installed[toolId];
-    persistInstalled();
   },
 
-  removeInstalled(toolId) { this.uninstall(toolId); },
+  async removeInstalled(toolId) { await this.uninstall(toolId, { removeDriveFiles: true }); },
 
   renderHtml() {
     const registry = state.registry;
@@ -656,18 +737,22 @@ export const ToolServer = {
         </div>`;
     };
 
-    const renderInstalled = (t) => `
+    const renderInstalled = (t) => {
+      const isRm = state.removingId === t.id;
+      const where = (t.storageMode || mode) === 'mobile' ? 'Mobile Storage' : 'JARVIS STORAGE';
+      return `
       <div class="ts-card installed">
         <div class="ts-logo">${t.logo ? `<img src="${esc(t.logo)}" alt="">` : `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12M21 7l-9 5M3 7l9 5"/></svg>`}</div>
         <div class="ts-meta">
           <b>${esc(t.name)}</b>
-          <small>${esc(t.driveFolderPath || 'Saved to Google Drive')}</small>
+          <small>Installed in ${where} · ready to use</small>
           <div class="ts-tags"><span>v${esc(t.version || '1.0.0')}</span><span>${esc(String(t.skillCount || (t.skills||[]).length || 0))} skills</span><span>READY</span></div>
         </div>
         <div class="ts-actions">
-          <button type="button" class="tool-btn ${state._confirmRemove === t.id ? 'primary' : ''}" data-ts-rm="${esc(t.id)}">${state._confirmRemove === t.id ? 'CONFIRM REMOVE' : 'REMOVE'}</button>
+          <button type="button" class="tool-btn ${state._confirmRemove === t.id ? 'primary' : ''}" data-ts-rm="${esc(t.id)}" ${isRm ? 'disabled' : ''}>${isRm ? 'REMOVING…' : state._confirmRemove === t.id ? 'CONFIRM REMOVE' : 'REMOVE'}</button>
         </div>
       </div>`;
+    };
 
     let body = '';
     if (!storeReady) {
@@ -682,14 +767,14 @@ export const ToolServer = {
       // Group skills by their tool folder, as the user asked: one tool folder = its own skills.
       const groups = new Map();
       for (const sk of skillsList) {
-        if (!groups.has(sk.toolId)) groups.set(sk.toolId, { name: sk.toolName, items: [] });
+        if (!groups.has(sk.toolId)) groups.set(sk.toolId, { name: sk.toolName, items: [], path: state.installed[sk.toolId]?.driveFolderPath || `JARVIS STORAGE/Tools/${sk.toolId}` });
         groups.get(sk.toolId).items.push(sk);
       }
       body = groups.size ? `<div class="ts-skill-groups">${[...groups.entries()].map(([id, g]) => `
         <div class="ts-skill-group">
           <div class="ts-skill-group-head">📁 ${esc(g.name)} <small>${esc(id)} · ${g.items.length} skills</small></div>
           <div class="ts-list">${g.items.map(sk => `
-            <div class="ts-card"><div class="ts-logo skill">⚡</div><div class="ts-meta"><b>${esc(sk.name)}</b><small>${esc(sk.description || '')}</small><div class="ts-tags"><span>JARVIS STORAGE/Tools/${esc(id)}</span><span>READY</span></div></div><span class="ts-badge ok">LEARNED</span></div>`).join('')}</div>
+            <div class="ts-card"><div class="ts-logo skill">⚡</div><div class="ts-meta"><b>${esc(sk.name)}</b><small>${esc(sk.description || '')}</small><div class="ts-tags"><span>${esc(g.path)}</span><span>READY</span></div></div><span class="ts-badge ok">LEARNED</span></div>`).join('')}</div>
         </div>`).join('')}</div>`
         : `<div class="ts-empty"><div class="ts-empty-ico">⚡</div><h3>NO SKILLS READY</h3><p>Install a tool first. Each tool folder’s skills will appear here grouped by tool, and JARVIS will use them when needed.</p></div>`;
     } else {
@@ -733,6 +818,8 @@ export const ToolServer = {
         if (chosen === 'jarvis' && !Drive.connected()) {
           rerender();
           try {
+            localStorage.setItem('jarvis_oauth_origin', 'tools');
+            localStorage.removeItem('jarvis_open_storage_after_auth');
             await Drive.connect();
             await this.verifyInstalled();
           } catch (err) {
@@ -746,6 +833,8 @@ export const ToolServer = {
       if (btn.dataset.tsConnect) {
         state.error = ''; rerender();
         try {
+          localStorage.setItem('jarvis_oauth_origin', 'tools');
+          localStorage.removeItem('jarvis_open_storage_after_auth');
           await Drive.connect();
           await this.verifyInstalled();
         } catch (err) {
@@ -778,14 +867,19 @@ export const ToolServer = {
         if (state._confirmRemove !== rmId) {
           state._confirmRemove = rmId;
           rerender();
-          if (toast) toast('Tap REMOVE again to confirm. Drive files will be kept.', 3500);
+          if (toast) toast('Tap REMOVE again to confirm. Tool files will be deleted.', 3500);
           setTimeout(() => { if (state._confirmRemove === rmId) { state._confirmRemove = null; try { rerender(); } catch {} } }, 5000);
           return;
         }
         state._confirmRemove = null;
-        this.removeInstalled(rmId);
-        rerender();
-        if (toast) toast('Removed from installed list. Drive files kept.');
+        try {
+          await this.removeInstalled(rmId);
+          rerender();
+          if (toast) toast('Removed from tool store and storage.');
+        } catch (err) {
+          rerender();
+          if (toast) toast('Could not remove storage files.');
+        }
       }
     });
   }

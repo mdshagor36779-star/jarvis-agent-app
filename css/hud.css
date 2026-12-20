@@ -457,6 +457,12 @@ main.app {
   font-size: calc(12.5px * var(--s, 1));
   color: var(--txt);
 }
+.tool-body.is-storage-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding-bottom: 0;
+}
 .tool-row { display: flex; align-items: center; gap: 8px; margin-bottom: 9px; flex-wrap: wrap; }
 .tool-row input {
   flex: 1 1 140px;
@@ -644,6 +650,8 @@ main.app {
 .fm-ico.apk { background: rgba(93, 255, 176, .15); color: #7dffbf; }
 .fm-ico.zip { background: rgba(255, 176, 32, .16); color: #ffd075; }
 .fm-ico.img { background: rgba(160, 120, 255, .16); color: #cbb2ff; }
+.fm-ico.aud { background: rgba(255, 130, 190, .16); color: #ffa6d5; }
+.fm-ico.vid { background: rgba(255, 110, 90, .16); color: #ff9c8a; }
 .fm-ico.doc { background: rgba(80, 170, 255, .16); color: #9fd2ff; }
 .fm-ico svg { width: 19px; height: 19px; }
 .fm-name { min-width: 0; }
@@ -718,14 +726,22 @@ main.app {
 
 /* Storage root picker */
 /* Dedicated full-screen file viewer (VIEW), never an inline box in the folder */
-.fm-viewer { display:flex; flex-direction:column; min-height:100%; padding:8px 2px 16px; }
-.fm-viewer-head { position:sticky; top:0; z-index:4; display:flex; align-items:center; gap:8px; padding:6px 0 10px; border-bottom:1px solid rgba(120,220,255,.18); background:linear-gradient(180deg,rgba(4,18,30,.98),rgba(4,18,30,.86)); }
+.fm-viewer { display:flex; flex-direction:column; min-height:100%; padding:4px 0 18px; }
+.fm-viewer-head { position:sticky; top:0; z-index:4; display:flex; align-items:center; gap:8px; padding:6px 0 10px; border-bottom:1px solid rgba(120,220,255,.18); background:#041320; }
 .fm-viewer-head b { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13px; color:#eafbff; }
 .fm-viewer-path { padding:8px 4px; font-size:11px; color:#83b9d0; word-break:break-all; }
-.fm-viewer .fm-preview { flex:1; width:100%; margin:0; padding:14px; border:1px solid rgba(25,200,255,.2); border-radius:14px; background:rgba(2,10,18,.92); color:#d9f3ff; font:12px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:pre-wrap; word-break:break-word; overflow:auto; }
-.fm-viewer .fm-preview-img { width:100%; border-radius:14px; border:1px solid rgba(25,200,255,.2); }
+.fm-viewer .fm-preview { flex:1; width:100%; min-height:220px; max-height:none; margin:0; padding:14px; border:1px solid rgba(25,200,255,.2); border-radius:14px; background:rgba(2,10,18,.94); color:#d9f3ff; font:12px/1.58 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; white-space:pre-wrap; word-break:break-word; overflow:auto; }
+.fm-viewer .fm-preview-img { width:100%; max-height:74vh; object-fit:contain; border-radius:14px; border:1px solid rgba(25,200,255,.2); background:#01070d; }
+.fm-viewer-media { width:100%; max-height:68vh; border-radius:14px; border:1px solid rgba(25,200,255,.24); background:#010810; outline:none; }
+.fm-viewer-pdf { width:100%; height:72vh; border:1px solid rgba(25,200,255,.24); border-radius:14px; background:#0b1a28; }
+.fm-viewer-card { display:flex; flex-direction:column; align-items:center; justify-content:center; gap:12px; padding:26px 18px; border:1px solid rgba(25,200,255,.2); border-radius:16px; background:rgba(4,16,28,.88); text-align:center; }
+.fm-viewer-card b { color:#e8fbff; font-size:14px; word-break:break-word; }
+.fm-viewer-card small { color:#88bad0; font-size:11.5px; line-height:1.5; max-width:340px; }
+.fm-viewer-hex { width:100%; margin-top:8px; padding:11px; border-radius:11px; background:#020a12; border:1px solid rgba(25,200,255,.15); color:#8ad8f0; font:11px/1.5 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; text-align:left; white-space:pre-wrap; word-break:break-all; max-height:220px; overflow:auto; }
 .fm-viewer-note { padding:26px 16px; text-align:center; color:#9dc5d8; font-size:13px; }
-.fm-item .fm-more[kind="view"] { font-size:10px; letter-spacing:.08em; }
+.fm-row-end { display:inline-flex; align-items:center; gap:6px; flex:none; }
+.fm-row-chev { color:#6ebad6; font-size:19px; line-height:1; padding:0 2px; font-weight:500; }
+.fm-view-pill { display:inline-flex; align-items:center; justify-content:center; height:28px; padding:0 11px; border-radius:9px; border:1px solid rgba(25,200,255,.32); background:rgba(25,200,255,.1); color:#8fe6ff; font:700 10px/1 Orbitron,sans-serif; letter-spacing:.08em; white-space:nowrap; flex:none; }
 
 .fm-root { padding: 10px 2px 20px; display:flex; justify-content:center; }
 .fm-root-box { width:100%; max-width:420px; padding:18px; border-radius:22px; border:1px solid rgba(120,220,255,.3); background:linear-gradient(165deg, rgba(10,34,54,.96), rgba(4,14,26,.98)); box-shadow:0 18px 44px rgba(0,0,0,.42); }
@@ -1200,9 +1216,7 @@ main.app {
 .jarvis-loading{
   position:fixed; inset:0; z-index:12000;
   display:flex; align-items:center; justify-content:center;
-  background:rgba(1,8,14,.62);
-  backdrop-filter: blur(6px);
-  -webkit-backdrop-filter: blur(6px);
+  background:rgba(1,8,14,.84);
   padding:20px;
 }
 .jarvis-loading-card{
@@ -1303,7 +1317,7 @@ main.app {
 .fm-crumb.current{color:#d8fbff;}
 .fm-crumb:active{background:rgba(25,200,255,.16);}
 .fm-sep{color:#3b6f83;font-size:11px;}
-.fm-storage-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;-webkit-overflow-scrolling:touch;padding-right:2px;padding-bottom:calc(8px + var(--sab));}
+.fm-storage-scroll{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding-right:2px;padding-bottom:calc(12px + var(--sab));}
 .fm-storage-scroll .fm-item{background:rgba(5,22,36,.78);border-color:rgba(25,200,255,.13);}
 .fm-preview-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-top:12px;color:var(--hi);}
 .fm-preview-head b{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}
@@ -1320,12 +1334,12 @@ main.app {
 
 /* Storage pro file-manager overrides */
 .fm-list { gap: 6px; }
-.fm-item { grid-template-columns: 44px 1fr 40px; gap: 12px; padding: 12px; min-height: 68px; border-radius: 14px; margin-bottom: 0; }
+.fm-item { grid-template-columns: 44px 1fr auto; gap: 12px; padding: 12px; min-height: 68px; border-radius: 14px; margin-bottom: 0; }
 .fm-ico { width: 42px; height: 42px; border-radius: 12px; }
 .fm-ico svg { width: 22px; height: 22px; }
 .fm-name b { font-size: 13px; font-weight: 500; }
 .fm-name span { font-size: 10px; margin-top: 2px; display:block; }
-.fm-more{width:36px;height:36px;border-radius:10px;border:1px solid rgba(25,200,255,.16);background:rgba(3,16,28,.55);color:var(--txt);font-size:20px;line-height:1;cursor:pointer;}
+.fm-more{width:36px;height:36px;padding:0;display:inline-flex;align-items:center;justify-content:center;border-radius:10px;border:1px solid rgba(25,200,255,.16);background:rgba(3,16,28,.55);color:var(--txt);font-size:20px;line-height:1;cursor:pointer;}
 .fm-more:active{background:#08334a;border-color:var(--cy);}
 .fm-item.selected{border-color:rgba(25,200,255,.45);background:rgba(8,45,68,.9);}
 .fm-menu{position:sticky;bottom:0;margin-top:10px;padding:12px;border:1px solid rgba(25,200,255,.22);background:rgba(2,10,18,.97);border-radius:14px;box-shadow:0 10px 30px rgba(0,0,0,.35);z-index:5;}
@@ -1337,7 +1351,7 @@ main.app {
 
 /* ---------- Professional file-manager interactions ---------- */
 /* Bottom action sheet for file options */
-.fm-sheet-backdrop{position:fixed;inset:0;z-index:200;background:rgba(0,5,10,.72);backdrop-filter:blur(3px);-webkit-backdrop-filter:blur(3px);}
+.fm-sheet-backdrop{position:fixed;inset:0;z-index:200;background:rgba(0,5,10,.82);}
 .fm-sheet{position:fixed;left:0;right:0;bottom:0;z-index:201;max-height:80vh;overflow-y:auto;overscroll-behavior:contain;padding:8px 12px calc(16px + var(--sab,0px));border-radius:22px 22px 0 0;border-top:1px solid rgba(25,200,255,.32);background:linear-gradient(180deg,#0b2a3e 0%,#04131f 100%);box-shadow:0 -18px 54px rgba(0,0,0,.62);animation:fmSheetUp .18s ease-out;}
 @keyframes fmSheetUp{from{transform:translateY(28px);opacity:.45;}to{transform:translateY(0);opacity:1;}}
 .fm-sheet-grab{width:42px;height:4px;border-radius:4px;background:rgba(160,220,245,.35);margin:2px auto 12px;}
@@ -1361,7 +1375,7 @@ main.app {
 .fm-sheet-row.danger:active{background:rgba(255,80,80,.14);}
 
 /* In-app prompt / confirmation dialog (works in WebView) */
-.fm-dialog{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(0,5,10,.76);backdrop-filter:blur(4px);-webkit-backdrop-filter:blur(4px);}
+.fm-dialog{position:fixed;inset:0;z-index:300;display:flex;align-items:center;justify-content:center;padding:22px;background:rgba(0,5,10,.84);}
 .fm-dialog[hidden]{display:none;}
 .fm-dlg-card{width:min(100%,390px);padding:22px;border-radius:20px;border:1px solid rgba(25,200,255,.32);background:linear-gradient(180deg,#0c2b40,#04131f);box-shadow:0 26px 74px rgba(0,0,0,.66);}
 .fm-dlg-card h4{margin:0 0 10px;font:700 14px Orbitron,sans-serif;letter-spacing:.1em;color:#dcfbff;}

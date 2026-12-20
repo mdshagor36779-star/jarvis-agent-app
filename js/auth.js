@@ -191,11 +191,23 @@ export const Auth = {
     this.clearRecaptcha();
     const host = document.getElementById('authRecaptcha');
     if (!host) throw new Error('reCAPTCHA container missing.');
+    try { authMod.useDeviceLanguage?.(auth) || auth?.useDeviceLanguage?.(); } catch {}
     recaptchaVerifier = new authMod.RecaptchaVerifier(auth, 'authRecaptcha', {
       size: 'invisible'
     });
     try {
-      phoneConfirmation = await authMod.signInWithPhoneNumber(auth, e164, recaptchaVerifier);
+      let otpTimer = 0;
+      phoneConfirmation = await Promise.race([
+        authMod.signInWithPhoneNumber(auth, e164, recaptchaVerifier),
+        new Promise((_, reject) => {
+          otpTimer = setTimeout(() => {
+            reject(Object.assign(
+              new Error('Verification timed out. Check your internet connection and try again.'),
+              { code: 'auth/network-request-failed' }
+            ));
+          }, 15000);
+        }),
+      ]).finally(() => clearTimeout(otpTimer));
       return e164;
     } catch (e) {
       this.clearRecaptcha();
@@ -228,14 +240,19 @@ export const Auth = {
       }
     }
     if (isSignUp) {
-      await this.saveProfile(cred.user, {
-        method: 'phone',
-        identifier: String(identifier || '').trim(),
-        phoneNumber: cred.user?.phoneNumber || toE164Phone(identifier),
-        accountKind: 'registered',
-        verifiedPhone: true,
-        workspaceAt: Date.now(),
-      });
+      try {
+        await Promise.race([
+          this.saveProfile(cred.user, {
+            method: 'phone',
+            identifier: String(identifier || '').trim(),
+            phoneNumber: cred.user?.phoneNumber || toE164Phone(identifier),
+            accountKind: 'registered',
+            verifiedPhone: true,
+            workspaceAt: Date.now(),
+          }),
+          new Promise(resolve => setTimeout(resolve, 3000)),
+        ]);
+      } catch (e) { console.warn('phone profile save skipped:', e?.code || e); }
     }
     return cred.user;
   },
