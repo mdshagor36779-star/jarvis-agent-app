@@ -20,6 +20,7 @@ const SILENT_RETRY_KEY = 'jarvis_gdrive_silent_retry_at';
 // silent refresh / app restart still recognises the SAME account and preserves
 // its installed tools. Cleared only on real sign-out.
 const ACCOUNT_ID_KEY = 'jarvis_drive_account_id';
+const ACCOUNT_EMAIL_KEY = 'jarvis_drive_account_email';
 // Persisted cache: opening the app shows the last known Drive folders/files
 // instantly, then refreshes from the network in the background.
 const LIST_CACHE_KEY = 'jarvis_gdrive_list_cache_v1';
@@ -117,7 +118,7 @@ function jwtSubject(token) {
 function currentToken() {
   const t = currentTokenObj();
   if (!t?.access_token) return null;
-  if (t.expires_at && Date.now() > t.expires_at - 60_000) return null;
+  if (t.expires_at && Date.now() > t.expires_at - 10_000) return null;
   return t.access_token;
 }
 
@@ -137,11 +138,35 @@ function clearAllDriveCaches() {
   } catch {}
 }
 
+async function resolveAccountIdentity(accessToken, prevId = '') {
+  if (!accessToken) return;
+  try {
+    const res = await fetch(`${API}/about?fields=user(emailAddress,permissionId)`, {
+      headers: { Authorization: 'Bearer ' + accessToken },
+    });
+    if (!res.ok) return;
+    const data = await res.json();
+    const email = String(data?.user?.emailAddress || '').trim().toLowerCase();
+    const id = email || String(data?.user?.permissionId || '').trim();
+    if (!id) return;
+    try {
+      localStorage.setItem(ACCOUNT_ID_KEY, id);
+      if (email) localStorage.setItem(ACCOUNT_EMAIL_KEY, email);
+    } catch {}
+    if (prevId && prevId !== id) {
+      try {
+        window.dispatchEvent(new CustomEvent('jarvis-drive-account-cleared', {
+          detail: { prevId, newId: id }
+        }));
+      } catch {}
+    }
+  } catch {}
+}
+
 function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
   const expires = Number(expiresIn) || 3500;
   const prev = currentTokenObj();
-  // On a real sign-in (not a silent token refresh) start from a clean folder
-  // cache so the new account creates/reuses its OWN JARVIS STORAGE folders.
+  const prevAccountId = (() => { try { return localStorage.getItem(ACCOUNT_ID_KEY) || ''; } catch { return ''; } })();
   if (freshSignIn) clearAllDriveCaches();
   localStorage.setItem(TOKEN_KEY, JSON.stringify({
     access_token: String(token),
@@ -150,15 +175,19 @@ function saveToken(token, expiresIn, refreshToken = null, freshSignIn = false) {
     expires_at: Date.now() + expires * 1000,
   }));
   localStorage.removeItem(SILENT_RETRY_KEY);
-  // Remember the account identity on a real sign-in. Silent refreshes keep it.
   if (freshSignIn) {
     const sub = jwtSubject(token);
-    if (sub) { try { localStorage.setItem(ACCOUNT_ID_KEY, sub); } catch {} }
-  }
-  // Let the rest of the app know the Drive identity changed, so stale tool
-  // install records are dropped instead of being shown for a different account.
-  if (freshSignIn) {
-    try { window.dispatchEvent(new Event('jarvis-drive-account-cleared')); } catch {}
+    if (sub) {
+      try { localStorage.setItem(ACCOUNT_ID_KEY, sub); } catch {}
+      if (prevAccountId && prevAccountId !== sub) {
+        try { window.dispatchEvent(new CustomEvent('jarvis-drive-account-cleared', { detail: { prevId: prevAccountId, newId: sub } })); } catch {}
+      }
+    } else {
+      // Google access_tokens are opaque; resolve the actual Google user identity
+      // via Drive.about so reconnecting the SAME account preserves tools, while
+      // switching to a DIFFERENT account still clears them.
+      resolveAccountIdentity(String(token), prevAccountId);
+    }
     try { window.dispatchEvent(new Event('jarvis-drive-token')); } catch {}
   }
 }
@@ -242,8 +271,8 @@ function bounceToApkIfNeeded(hash, search) {
       const box = document.createElement('div');
       box.style.cssText = 'position:fixed;inset:0;background:#000;color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:24px;text-align:center;font-family:Arial,sans-serif;gap:10px;';
       box.innerHTML = `
-        <div style="font-size:28px;font-weight:700;line-height:1.2;">Sign in successful</div>
-        <div style="font-size:16px;line-height:1.5;max-width:340px;">Your JARVIS Drive storage connecting<br>Go back to app</div>
+        <div style="font-size:28px;font-weight:700;line-height:1.2;">${hasError ? 'Sign-in incomplete' : 'Sign in successful'}</div>
+        <div style="font-size:16px;line-height:1.5;max-width:340px;">${hasError ? 'Return to JARVIS to continue' : 'Your JARVIS Drive storage connecting<br>Go back to app'}</div>
         <a id="jarvisBackToApp" href="${intentNew.replace(/"/g, '&quot;')}" style="margin-top:18px;padding:12px 18px;border:1px solid #fff;color:#fff;text-decoration:none;font-size:16px;border-radius:10px;">Go back to app</a>
         <div style="margin-top:8px;font-size:12px;opacity:.75;max-width:320px;">If app does not open automatically, tap “Go back to app”.</div>
       `;
@@ -365,25 +394,24 @@ async function refreshAccessTokenIfPossible() {
   return false;
 }
 
-/** Renew an expired Google session automatically, without exposing tokens to the user. */
+/** Notify UI that the Google token expired instead of hijacking focus into Chrome. */
 async function autoReconnect() {
-  // Only reconnect accounts that were already linked.
   if (!currentTokenObj()?.access_token) return false;
   const now = Date.now();
   const last = Number(localStorage.getItem(SILENT_RETRY_KEY) || 0);
   if (now - last < 60_000) return false;
-  if (silentReconnectPromise) return silentReconnectPromise;
   localStorage.setItem(SILENT_RETRY_KEY, String(now));
-  oauthListeners.forEach(fn => { try { fn({ reconnecting: true }); } catch {} });
-  silentReconnectPromise = (async () => {
+  oauthListeners.forEach(fn => {
     try {
-      await Drive.connect({ silent: true });
-      return true;
-    } finally {
-      silentReconnectPromise = null;
-    }
-  })();
-  return silentReconnectPromise;
+      fn({
+        ok: false,
+        expired: true,
+        needsReconnect: true,
+        error: 'Google Drive session expired. Tap Reconnect to refresh.',
+      });
+    } catch {}
+  });
+  return false;
 }
 
 // Handle deep-link return into Android APK (MainActivity.onNewIntent)
@@ -397,12 +425,9 @@ window.__jarvisOAuthCallback = async (callbackUrl) => {
       const state = hashParams.get('state') || queryParams.get('state') || '';
       const silent = /silent/i.test(state);
       clearOAuthFlow();
-      // Silent renewal failed because Google needs interaction: open normal sign-in once.
-      if (silent && /interaction_required|login_required|consent_required|access_denied/i.test(err)) {
-        setTimeout(() => { try { Drive.connect(); } catch {} }, 250);
-        return;
-      }
-      oauthListeners.forEach(fn => { try { fn({ ok: false, error: err, silent }); } catch {} });
+      oauthListeners.forEach(fn => {
+        try { fn({ ok: false, error: err, silent, needsReconnect: silent }); } catch {}
+      });
       return;
     }
     const token = hashParams.get('access_token') || queryParams.get('access_token');
@@ -633,6 +658,8 @@ export const Drive = {
   },
   restoreToken(obj) {
     if (!obj?.access_token) return false;
+    // Never overwrite a valid local token, and never restore an already-expired token without refresh_token.
+    if (obj.expires_at && Date.now() > Number(obj.expires_at) - 15_000 && !obj.refresh_token) return false;
     const local = currentTokenObj();
     if (local?.access_token && (Number(local.expires_at) || 0) > Date.now() + 60000) return false;
     localStorage.setItem(TOKEN_KEY, JSON.stringify({
@@ -830,14 +857,16 @@ export const Drive = {
       at: Date.now(),
     }));
 
+    const savedEmail = (() => { try { return localStorage.getItem(ACCOUNT_EMAIL_KEY) || ''; } catch { return ''; } })();
     const paramsObj = {
       client_id: clientId,
       redirect_uri: redirect,
       scope: SCOPE,
       include_granted_scopes: 'true',
-      prompt: silent ? 'none' : 'select_account consent',
+      prompt: silent ? 'none' : (savedEmail ? 'consent' : 'select_account consent'),
       state,
     };
+    if (savedEmail) paramsObj.login_hint = savedEmail;
 
     if (useCodeFlow) {
       const pkce = await createPkcePair();
@@ -866,14 +895,15 @@ export const Drive = {
   disconnect() {
     localStorage.removeItem(TOKEN_KEY);
     localStorage.removeItem(ACCOUNT_ID_KEY);
+    localStorage.removeItem(ACCOUNT_EMAIL_KEY);
     localStorage.removeItem(VERIFIER_KEY);
     localStorage.removeItem(STATE_KEY);
     localStorage.removeItem(FLOW_KEY);
     localStorage.removeItem(LOOPBACK_URI_KEY);
     localStorage.removeItem(SILENT_RETRY_KEY);
     folderCache = null; dirCache.clear(); listCache.clear(); clearPersistedCache(); this._structureReadyAt = 0; this._lastFolders = null;
-    // Tools live in Drive: with no connection, no tool/skill may be shown.
-    try { window.dispatchEvent(new Event('jarvis-drive-account-cleared')); } catch {}
+    // Tools live in Drive: with explicit disconnect, clear in-session Drive tools.
+    try { window.dispatchEvent(new CustomEvent('jarvis-drive-account-cleared', { detail: { disconnected: true } })); } catch {}
   },
 
   async list(folderId, { force = false } = {}) {
@@ -1131,7 +1161,7 @@ export const Drive = {
   },
 
   async getFile(id) {
-    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?fields=id,name,size,modifiedTime,createdTime,mimeType,parents,webViewLink`);
+    const res = await apiFetch(`${API}/files/${encodeURIComponent(id)}?fields=id,name,size,modifiedTime,createdTime,mimeType,parents,webViewLink,trashed`);
     return res.json();
   },
 

@@ -21,7 +21,7 @@
     - App workspace, chats, API keys, tasks, memories, and vault backup are stored in **Cloud Firestore** (`users/{uid}` and `users/{uid}/files/vault`), NOT Realtime Database (`jarvis-3f038-default-rtdb.firebaseio.com`).
     - User's downloaded `/sdcard/Download/google-services.json` targets `project_id: "jarvis-3f038"` (`package_name: "com.jarvis.sk"`, empty `oauth_client: []`). Current Auth runs via Firebase Web SDK (`authDomain: jarvis-3f038.firebaseapp.com`, `Phone` and `Email/Password` enabled in Firebase Console). For native Android Google/Phone OAuth if needed later, `com.jarvis.agent` + SHA-1 `B5:6D:59:2C:43:8B:60:C5:F8:F6:DA:A1:4A:62:A1:21:2B:A6:98:10` should also be registered.
 - **Tool Server Repo (Private)**: `mdshagor36779-star/jarvis-tools-server` (`https://github.com/mdshagor36779-star/jarvis-tools-server`, local clone `/data/user/0/ai.antigem/files/home/projects/jarvis-tools-server`). Empty catalog (`tools: []`), private owner & AI access only; tool payloads target `JARVIS STORAGE/Tools/<id>/` on Google Drive.
-- **Current Latest Build**: Cache stamp `2026-12-20-22` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
+- **Current Latest Build**: Cache stamp `2026-12-21-23` (see Section 3 below; built via `.github/workflows/build-apk.yml`).
 
 ---
 
@@ -41,6 +41,12 @@
 ---
 
 ## 3. Chronological Update & Bug-Fix History
+
+### 2026-12-21 — `2026-12-21-23` (No Browser OAuth Loop, Persistent Tools State & Storage Root Navigation)
+- **Stopped Automatic Browser Redirect / Double OAuth Loop (`js/drive.js`, `js/app.js`)**: `autoReconnect()` and `window.__jarvisOAuthCallback` no longer auto-open external Chrome (`Drive.connect({ silent: true })` / repeat `Drive.connect()`) when a 1-hour Drive access token expires; instead, an inline `SESSION EXPIRED` banner with an explicit **RECONNECT** button appears inside JARVIS STORAGE while keeping cached folders intact. `Drive.restoreToken()` no longer restores expired tokenless-refresh sessions from Firestore, and `Drive.saveToken()` resolves Google account identity via `Drive.about` with `login_hint` instead of firing `jarvis-drive-account-cleared` blindly before knowing whether the account changed.
+- **Fixed Intermittent Disappearing Tools / Downloaded / Skills After Refresh (`js/tool-server.js`, `js/drive.js`)**: Removed `.catch(() => null)` inside `ToolServer.verifyInstalled()` that previously misclassified `401` / rate-limit / offline / timeout errors as `404 not found` and temporarily hid installed tools under `needs_reinstall` until re-adopted later. Now only a confirmed `404` or `trashed` folder demotes an install, `_verifyPromise` deduplicates concurrent checks, and `clearInstalledForAccountChange()` preserves Mobile installs and only clears Drive installs on real account switches or explicit sign-out.
+- **Added "Storage" Root Button Across JARVIS & Mobile Storage (`js/app.js`, `css/hud.css`)**: Added the `Storage` chooser button (`[data-fm-pick-root="1"]`) directly in the JARVIS Storage top header bar (matching Mobile Storage) and `‹ Back to Storage` buttons on the Google Drive sign-in, Mobile permission, and folder-picker views so returning to the two-folder chooser (`Mobile Storage` | `JARVIS Storage`) is always one tap away.
+- Build stamp bumped to `2026-12-21-23`.
 
 ### 2026-12-20 — `2026-12-20-22` (Complete Tool Store + Storage + Viewer + Back Glitch & Auth Hardening)
 - **Tool Store Uninstall Deletes Storage Files Completely**: `ToolServer.uninstall()` now removes recursive Drive folders inside `JARVIS STORAGE/Tools/<tool-id>/` (even if `driveFolderId` was missing/stale), clears `Drive` folder/list caches (`dirCache` + `listCache` inside `Drive.remove`), deletes local Mobile CacheStorage & Vault `/tools/<id>`, updates `_index.json`, and emits `jarvis-tools-changed` so Storage updates immediately. Deleting a tool folder from Storage also syncs `ToolServer.verifyInstalled()`. Fixed Mobile Storage tool install guard in `downloadToDrive()` (`storageMode() !== 'mobile'`).

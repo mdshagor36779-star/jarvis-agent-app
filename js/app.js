@@ -4,19 +4,19 @@
 
 import {
   Store, CORE_MODELS, LIVE_MODELS, TTS_MODELS, VOICE_PERSONAS, AGENT_MODES
-} from './store.js?v=2026-12-20-22';
-import { AudioEngine } from './audio.js?v=2026-12-20-22';
-import { GeminiLiveSession } from './gemini-live.js?v=2026-12-20-22';
-import { LiveTts } from './live-tts.js?v=2026-12-20-22';
+} from './store.js?v=2026-12-21-23';
+import { AudioEngine } from './audio.js?v=2026-12-21-23';
+import { GeminiLiveSession } from './gemini-live.js?v=2026-12-21-23';
+import { LiveTts } from './live-tts.js?v=2026-12-21-23';
 import {
   runAgentTurn, GeminiTTS, transcribeWithGemini, testGeminiConnection, friendlyApiError, cleanApiKey
-} from './gemini-engine.js?v=2026-12-20-22';
-import { HUD } from './hud.js?v=2026-12-20-22';
-import { Auth } from './auth.js?v=2026-12-20-22';
-import { VoiceID } from './voice-id.js?v=2026-12-20-22';
-import { Vault, formatBytes } from './vault.js?v=2026-12-20-22';
-import { Drive } from './drive.js?v=2026-12-20-22';
-import { ToolServer } from './tool-server.js?v=2026-12-20-22';
+} from './gemini-engine.js?v=2026-12-21-23';
+import { HUD } from './hud.js?v=2026-12-21-23';
+import { Auth } from './auth.js?v=2026-12-21-23';
+import { VoiceID } from './voice-id.js?v=2026-12-21-23';
+import { Vault, formatBytes } from './vault.js?v=2026-12-21-23';
+import { Drive } from './drive.js?v=2026-12-21-23';
+import { ToolServer } from './tool-server.js?v=2026-12-21-23';
 
 const $ = (id) => document.getElementById(id);
 
@@ -3004,11 +3004,12 @@ function init() {
   const fmPanelHtml = () => {
     if (!fm.drivePanel) return '';
     const kind = fm.drivePanel;
-    const failed = kind === 'failed';
+    const failed = kind === 'failed' || kind === 'reconnect';
     const title = fm.drivePanelTitle || (
       kind === 'preparing' ? 'CREATING STORAGE FOLDERS'
         : kind === 'busy' ? 'WORKING…'
-          : failed ? 'SIGN IN FAILED' : 'SIGNING IN WITH GOOGLE'
+          : kind === 'reconnect' ? 'SESSION EXPIRED'
+            : failed ? 'SIGN IN FAILED' : 'SIGNING IN WITH GOOGLE'
     );
     const text = fm.drivePanelText || (failed ? 'Google sign-in was not completed.' : 'Connecting to Google Drive…');
     return `
@@ -3020,7 +3021,10 @@ function init() {
           <b>${escapeHtml(title)}</b>
           <small>${escapeHtml(text)}</small>
         </div>
-        <button type="button" class="fm-prepare-close" data-fm="drive-panel-close" aria-label="Close panel">CLOSE</button>
+        <div class="fm-prepare-actions">
+          ${kind === 'reconnect' ? '<button type="button" class="fm-prepare-retry" data-fm="drive-connect">RECONNECT</button>' : ''}
+          <button type="button" class="fm-prepare-close" data-fm="drive-panel-close" aria-label="Close panel">CLOSE</button>
+        </div>
       </div>`;
   };
 
@@ -3106,8 +3110,7 @@ function init() {
       return `<button type="button" class="fm-chip ${active ? 'active' : ''}" data-fm-drive-jump="${escapeHtml(id)}" data-fm-drive-jname="${escapeHtml(n)}">${escapeHtml(n)}</button>`;
     }).join('');
 
-    // Minimal header: quick folders + "+ FOLDER" on one compact row.
-    // No title, no item/quota text, no breadcrumbs, no sort label — no filler.
+    // Minimal header: quick folders + "+ FOLDER" + "Storage" chooser button on one compact row.
     return `
       <div class="fm-drive-connected">
         <div class="fm-storage-head">
@@ -3115,6 +3118,7 @@ function init() {
             ${fm.drivePath.length ? `<button type="button" class="fm-nav-btn fm-nav-back" data-fm-drive-up="1" aria-label="Back">‹</button>` : ''}
             <div class="fm-chips">${driveChips}</div>
             <button type="button" class="tool-btn fm-add-btn" data-fm="newfolder">+ FOLDER</button>
+            <button type="button" class="fm-nav-btn fm-nav-root" data-fm-pick-root="1">Storage</button>
           </div>
           ${fmPanelHtml()}
         </div>
@@ -3134,6 +3138,7 @@ function init() {
             <h3>LOGIN YOUR GOOGLE DRIVE</h3>
             <p>Connect Google Drive to use JARVIS cloud storage.</p>
             <button type="button" class="fm-link-btn" data-fm="drive-connect">SIGN IN WITH GOOGLE</button>
+            <button type="button" class="fm-back-chooser" data-fm-pick-root="1">‹ Back to Storage</button>
           </div>
         </div>`;
     }
@@ -3167,6 +3172,7 @@ function init() {
               <h3>MOBILE STORAGE</h3>
               <p>Allow file permission to browse your phone folders and files.</p>
               <button type="button" class="fm-link-btn" data-fm="mobile-permission">ALLOW PERMISSION</button>
+              <button type="button" class="fm-back-chooser" data-fm-pick-root="1">‹ Back to Storage</button>
             </div>
           </div>`;
       }
@@ -3251,6 +3257,7 @@ function init() {
       <input id="fmFolderPick" class="fm-folder-pick" type="file" webkitdirectory multiple>
       <div class="tool-actions">
         <button type="button" class="tool-btn primary" data-fm="mobile-pick">CHOOSE A FOLDER</button>
+        <button type="button" class="tool-btn" data-fm-pick-root="1">‹ STORAGE</button>
       </div>
       `;
   };
@@ -3710,10 +3717,14 @@ function init() {
       return;
     }
     if (!res.ok) {
-      const msg = res.silent ? 'Session renew failed. Opening Google sign-in…'
+      const expired = !!(res.needsReconnect || res.expired);
+      const msg = expired
+        ? 'Google Drive session expired. Tap RECONNECT to refresh.'
         : ('Google Drive login error: ' + (res.error || 'cancelled'));
-      if (isSheetActive('STORAGE')) fmSetPanel('failed', 'SIGN IN FAILED', msg);
-      toast(msg);
+      if (isSheetActive('STORAGE')) {
+        fmSetPanel(expired ? 'reconnect' : 'failed', expired ? 'SESSION EXPIRED' : 'SIGN IN FAILED', msg);
+      }
+      if (!expired) toast(msg);
       return;
     }
     toast('Google Drive connected.');
@@ -3871,7 +3882,8 @@ function init() {
           toast('Refreshed');
         } else if (isSheetActive('TOOLS')) {
           await ToolServer.syncRegistry();
-          renderToolsPanel();
+          await ToolServer.verifyInstalled().catch(() => {});
+          if (isSheetActive('TOOLS')) renderToolsPanel();
           toast('Synced tools');
         }
       }
@@ -4817,7 +4829,7 @@ function init() {
   // PWA install support. The worker is network-only (never serves stale files).
   // Register a versioned URL so a new deploy is always picked up at once.
   if ('serviceWorker' in navigator) {
-    const SW_BUILD = '2026-12-20-22';
+    const SW_BUILD = '2026-12-21-23';
     window.addEventListener('load', async () => {
       try {
         const reg = await navigator.serviceWorker.register('./sw.js?v=' + SW_BUILD, { updateViaCache: 'none' });

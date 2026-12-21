@@ -1287,6 +1287,13 @@ main.app {
   animation:jarvisSpin .9s linear infinite;
 }
 .fm-prepare-copy{flex:1;min-width:0;}
+.fm-prepare-actions{display:flex;align-items:center;gap:6px;flex:none;}
+.fm-prepare-retry{
+  flex:none;min-height:30px;padding:5px 10px;
+  border:1px solid rgba(25,200,255,.55);border-radius:8px;
+  background:rgba(25,200,255,.22);color:#e6fbff;
+  font:600 10px Orbitron,sans-serif;letter-spacing:.08em;cursor:pointer;
+}
 .fm-prepare-close{
   flex:none;min-height:30px;padding:5px 10px;
   border:1px solid rgba(25,200,255,.4);border-radius:8px;
@@ -1331,6 +1338,8 @@ main.app {
 .fm-link-hero p{color:#8fd6ea;font-size:12px;line-height:1.6;margin-bottom:20px;}
 .fm-link-btn{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:0 24px;border-radius:11px;border:1px solid rgba(25,200,255,.5);background:linear-gradient(180deg,#19c8ff,#0d86b6);color:#02121d;font-weight:700;letter-spacing:.06em;cursor:pointer;}
 .fm-link-btn:active{transform:translateY(1px);filter:brightness(1.08);}
+.fm-back-chooser{display:inline-flex;align-items:center;justify-content:center;margin:14px auto 0;min-height:34px;padding:0 14px;border-radius:9px;border:1px solid rgba(25,200,255,.26);background:rgba(25,200,255,.07);color:#8fd6ea;font:600 11.5px/1 'Share Tech Mono',monospace;letter-spacing:.04em;cursor:pointer;}
+.fm-back-chooser:active{background:rgba(25,200,255,.18);color:#e6fbff;}
 
 /* Storage pro file-manager overrides */
 .fm-list { gap: 6px; }
@@ -1413,5 +1422,5 @@ main.app {
 .fm-head-compact .fm-chips{flex:1 1 auto;min-width:0;height:28px;margin:0}
 .fm-head-compact .fm-chip{height:28px;min-height:28px;font-size:11px;padding:0 9px;border-radius:8px}
 .fm-head-compact .fm-nav-back{flex:none;width:30px;min-height:28px;height:28px;padding:0;font-size:18px;line-height:1}
-.fm-head-compact .fm-add-btn{flex:none;min-height:28px;height:28px;padding:0 10px;font-size:11px}
-.fm-head-compact .fm-nav-root{flex:none;min-height:28px;height:28px;padding:0 10px;font-size:11px}
+.fm-head-compact .fm-add-btn{flex:none;min-height:28px;height:28px;padding:0 9px;font-size:10.5px}
+.fm-head-compact .fm-nav-root{flex:none;margin-left:0;min-height:28px;height:28px;padding:0 9px;font-size:10.5px;border-radius:8px}

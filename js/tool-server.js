@@ -4,8 +4,8 @@
  * - DOWNLOADED: tools actually saved in Google Drive
  * - SKILLS: skills available from installed tools (on-demand use)
  */
-import { Store } from './store.js?v=2026-12-20-22';
-import { Drive } from './drive.js?v=2026-12-20-22';
+import { Store } from './store.js?v=2026-12-21-23';
+import { Drive } from './drive.js?v=2026-12-21-23';
 
 const DEFAULT_REPO = 'mdshagor36779-star/jarvis-tools-server';
 const CACHE_KEY = 'jarvis_tool_server_cache_v2';
@@ -294,22 +294,31 @@ function getInstalledList() {
     .sort((a, b) => String(b.installedAt || '').localeCompare(String(a.installedAt || '')));
 }
 
-// Called when the Drive identity changes: a new account or a sign-out must
-// never inherit the previous account's installed tools/skills.
-function clearInstalledForAccountChange() {
-  // Reconnecting the SAME account is not an account change — keep its tools.
-  const owner = Drive.accountId?.() || '';
-  const savedOwner = localStorage.getItem(INSTALLED_OWNER_KEY);
-  if (owner && savedOwner === owner) return;
-  state.installed = {};
+// Called when the Drive identity changes: a new account or an explicit sign-out
+// clears Drive-backed installed tools without deleting Mobile Storage tools or
+// wiping tools during a same-account token refresh.
+function clearInstalledForAccountChange(ev) {
+  const detail = ev?.detail || {};
+  const owner = detail.newId || Drive.accountId?.() || '';
+  const savedOwner = detail.prevId || localStorage.getItem(INSTALLED_OWNER_KEY) || '';
+  const isSwitch = !!(detail.prevId && detail.newId && detail.prevId !== detail.newId)
+    || !!(owner && savedOwner && owner !== savedOwner);
+  if (!detail.disconnected && !isSwitch) {
+    if (owner) { try { localStorage.setItem(INSTALLED_OWNER_KEY, owner); } catch {} }
+    return;
+  }
+  const next = {};
+  for (const [id, rec] of Object.entries(state.installed || {})) {
+    if (rec && rec.storageMode === 'mobile') next[id] = rec;
+  }
+  state.installed = next;
   state.failed = {};
   state.progress = null;
   state.activeDownloadId = null;
   state.statusNote = '';
   state.error = '';
   persistInstalled();
-  try { localStorage.setItem(INSTALLED_OWNER_KEY, Drive.accountId?.() || ''); } catch {}
-  // Drop folder caches so tools are re-resolved from the new account's Drive.
+  try { localStorage.setItem(INSTALLED_OWNER_KEY, owner); } catch {}
   try { localStorage.removeItem('jarvis_gdrive_struct_cache_v1'); } catch {}
 }
 try {
@@ -601,50 +610,59 @@ export const ToolServer = {
     return changed;
   },
 
-  /** Verify installed tools really have their manifest in Drive. Offline = no change. */
+  /** Verify installed tools really have their manifest in Drive. Offline/expired = no change. */
   async verifyInstalled() {
-    if (storageMode() !== 'jarvis' || !Drive.connected()) return;
-    let changed = await this.adoptFromDrive();
-    for (const rec of getInstalledList()) {
-      if (rec.status !== 'installed') continue;
-      // Old broken installs saved driveFolderId as undefined (wrong folder.id bug).
-      if (!rec.driveFolderId) {
-        state.installed[rec.id] = {
-          ...rec,
-          status: 'needs_reinstall',
-          error: 'Previous install was incomplete. Reinstall to save files in the correct tool folder.',
-        };
-        changed = true;
-        continue;
-      }
-      try {
-        // A tool must not appear in the store if its Drive folder is gone.
-        const folder = await Drive.getFile(rec.driveFolderId).catch(() => null);
-        if (!folder?.id) throw new Error('not found');
-        const items = await Drive.list(rec.driveFolderId, { force: true });
-        const hasManifest = (items || []).some(f => !f.dir && f.name.toLowerCase() === 'manifest.json');
-        if (!hasManifest) {
+    if (storageMode() !== 'jarvis' || !Drive.connected()) return false;
+    if (state._verifyPromise) return state._verifyPromise;
+    state._verifyPromise = (async () => {
+      let changed = await this.adoptFromDrive();
+      for (const rec of getInstalledList()) {
+        if (rec.status !== 'installed') continue;
+        // Old broken installs saved driveFolderId as undefined (wrong folder.id bug).
+        if (!rec.driveFolderId) {
           state.installed[rec.id] = {
             ...rec,
             status: 'needs_reinstall',
-            error: 'Installed files are missing in Drive. Install again.',
+            error: 'Previous install was incomplete. Reinstall to save files in the correct tool folder.',
           };
           changed = true;
+          continue;
         }
-      } catch (err) {
-        if (err?.status === 404 || /404|not found/i.test(String(err?.message || err))) {
-          state.installed[rec.id] = {
-            ...rec,
-            status: 'needs_reinstall',
-            error: 'Tool folder was removed from Drive. Install again.',
-          };
-          changed = true;
+        try {
+          // Only mark missing on real 404 or trashed folder. Network/401/offline
+          // errors must NEVER demote a genuinely installed tool to needs_reinstall.
+          const folder = await Drive.getFile(rec.driveFolderId);
+          if (!folder?.id || folder.trashed) {
+            const e = new Error('not found');
+            e.status = 404;
+            throw e;
+          }
+          const items = await Drive.list(rec.driveFolderId, { force: true });
+          const hasManifest = (items || []).some(f => !f.dir && f.name.toLowerCase() === 'manifest.json');
+          if (!hasManifest) {
+            state.installed[rec.id] = {
+              ...rec,
+              status: 'needs_reinstall',
+              error: 'Installed files are missing in Drive. Install again.',
+            };
+            changed = true;
+          }
+        } catch (err) {
+          if (err?.status === 404) {
+            state.installed[rec.id] = {
+              ...rec,
+              status: 'needs_reinstall',
+              error: 'Tool folder was removed from Drive. Install again.',
+            };
+            changed = true;
+          }
+          /* expired token (401), rate limit, or network hiccup: keep installed state */
         }
-        /* other network hiccup: keep current state */
       }
-    }
-    if (changed) persistInstalled();
-    return changed;
+      if (changed) persistInstalled();
+      return changed;
+    })().finally(() => { state._verifyPromise = null; });
+    return state._verifyPromise;
   },
 
   async uninstall(toolId, { removeDriveFiles = true } = {}) {
